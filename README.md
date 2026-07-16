@@ -1,0 +1,336 @@
+# RetroTube Downloader
+
+An 8-bit / arcade-styled browser extension for downloading video, audio,
+and subtitles from YouTube and hundreds of other sites. The extension
+itself is just a UI — every actual download runs **locally on your own
+computer**, driven by [yt-dlp](https://github.com/yt-dlp/yt-dlp) and
+[ffmpeg](https://ffmpeg.org/), through a small Python "bridge" script.
+
+```
+Browser tab  →  extension popup  →  native messaging bridge  →  yt-dlp + ffmpeg  →  file on disk
+```
+
+No video/audio data ever goes anywhere except from the source site straight
+to your own Downloads folder. The extension never uploads anything to a
+third-party server, and it doesn't need one — it just tells your local
+copy of yt-dlp what to fetch.
+
+Works in **any Chromium-based browser**: Google Chrome, Chromium, Microsoft
+Edge, Brave, Vivaldi, Opera, and others.
+
+---
+
+## Table of contents
+
+1. [How it works](#how-it-works)
+2. [Prerequisites](#prerequisites)
+3. [Installation](#installation)
+4. [Using the extension](#using-the-extension)
+5. [Project structure](#project-structure)
+6. [Configuration](#configuration)
+7. [Troubleshooting](#troubleshooting)
+8. [Uninstalling](#uninstalling)
+9. [A note on responsible use](#a-note-on-responsible-use)
+
+---
+
+## How it works
+
+Chrome (and every Chromium-based browser) has a built-in feature called
+**[Native Messaging](https://developer.chrome.com/docs/extensions/develop/concepts/native-messaging)**
+that lets an extension launch a program on your computer and exchange JSON
+messages with it over stdin/stdout — no network server, no open ports.
+
+This project has three pieces:
+
+| Piece | What it does |
+|---|---|
+| `extension/` | The popup UI you click. Reads the current tab's URL and lets you pick a quality/format. |
+| `native-host/retrotube_host.py` | A small Python script, launched by the browser, that receives commands from the extension and runs `yt-dlp` (which itself calls `ffmpeg` for merging/converting). |
+| `native-host/install.py` | A one-time installer that registers the bridge script with your browser(s) so they're allowed to launch it. |
+
+Because the bridge is a normal Python process running under your own user
+account, it can write straight to your Downloads folder with no extra
+permissions dance, and you can read every line of what it does.
+
+---
+
+## Prerequisites
+
+You'll need all of the following installed **before** you install the
+extension:
+
+### 1. A Chromium-based browser
+Chrome, Chromium, Edge, Brave, Vivaldi, or Opera — any recent version.
+
+### 2. Python 3.9+
+Check with:
+```bash
+python3 --version
+```
+- **Windows:** install from [python.org](https://www.python.org/downloads/) and make sure you tick **"Add python.exe to PATH"** during setup.
+- **macOS:** `brew install python3` (or use python.org's installer).
+- **Linux:** usually already installed; if not, `sudo apt install python3 python3-pip` (Debian/Ubuntu) or your distro's equivalent.
+
+### 3. ffmpeg
+yt-dlp uses ffmpeg to merge separate video/audio streams into one MP4,
+transcode audio, and convert subtitle formats. Without it, you can still
+probe videos, but downloads that need muxing/conversion will fail with a
+clear error message telling you ffmpeg is missing.
+
+- **Windows:** download a build from [gyan.dev](https://www.gyan.dev/ffmpeg/builds/) or `winget install Gyan.FFmpeg`, then add the `bin` folder to your PATH.
+- **macOS:** `brew install ffmpeg`
+- **Linux:** `sudo apt install ffmpeg` (Debian/Ubuntu), `sudo dnf install ffmpeg` (Fedora), `sudo pacman -S ffmpeg` (Arch), etc.
+
+Verify it's on your PATH:
+```bash
+ffmpeg -version
+```
+If you'd rather not put ffmpeg on your PATH, you can instead set the
+`RETROTUBE_FFMPEG_PATH` environment variable to the full path of the
+`ffmpeg` executable (see [Configuration](#configuration)).
+
+### 4. yt-dlp (installed via requirements.txt in the next section)
+
+---
+
+## Installation
+
+### Step 1 — Get the files
+
+Download or clone this project to a permanent location on your computer
+(don't put it somewhere it might get deleted, like a Downloads or Temp
+folder — the browser needs to find these files every time it starts).
+
+### Step 2 — Install the Python dependencies
+
+```bash
+cd retrotube-downloader/native-host
+pip install -r requirements.txt --break-system-packages   # or use a venv, see note below
+```
+
+> **Tip — using a virtual environment (recommended):**
+> ```bash
+> cd retrotube-downloader/native-host
+> python3 -m venv venv
+> source venv/bin/activate        # Windows: venv\Scripts\activate
+> pip install -r requirements.txt
+> ```
+> If you use a venv, pass its Python interpreter to `install.py` in Step 4
+> with `--python /full/path/to/venv/bin/python`, since the browser won't
+> know to activate the venv for you.
+
+### Step 3 — Load the unpacked extension
+
+1. Open your browser and go to its extensions page:
+   - Chrome: `chrome://extensions`
+   - Edge: `edge://extensions`
+   - Brave: `brave://extensions`
+   - Vivaldi: `vivaldi://extensions`
+   - Opera: `opera://extensions`
+2. Turn on **Developer mode** (usually a toggle in the top-right corner).
+3. Click **Load unpacked**.
+4. Select the `retrotube-downloader/extension` folder.
+5. The extension should appear with its cartridge icon. **Copy its ID** —
+   it's the long string of letters shown on its card (e.g.
+   `abcdefghijklmnopabcdefghijklmnop`). You'll need it in the next step.
+
+### Step 4 — Register the native messaging bridge
+
+Back in your terminal:
+
+```bash
+cd retrotube-downloader/native-host
+python3 install.py <PASTE_YOUR_EXTENSION_ID_HERE>
+```
+
+This writes a small manifest telling your browser(s) "it's OK for this
+extension to launch this exact script," and (on Windows) creates a couple
+of registry entries pointing at it. It auto-detects and registers with
+every supported Chromium-based browser it finds installed on your system.
+
+If you used a virtual environment in Step 2, add `--python`:
+```bash
+python3 install.py <EXTENSION_ID> --python /full/path/to/venv/bin/python
+```
+
+### Step 5 — Restart your browser
+
+Native messaging hosts are only read at browser startup, so **fully quit**
+your browser (not just close the window) and reopen it.
+
+### Step 6 — Verify
+
+Open any YouTube video (or any page yt-dlp supports), click the RetroTube
+Downloader icon, and check the small status LED next to the power switch
+in the popup header:
+
+- 🟢 **green** — connected, you're good to go.
+- 🔴 **red** — the bridge isn't reachable yet; click **"Bridge not detected?
+  Setup help"** at the bottom of the popup, or see
+  [Troubleshooting](#troubleshooting) below.
+
+---
+
+## Using the extension
+
+1. Navigate to a video page (YouTube or any of the
+   [hundreds of sites yt-dlp supports](https://github.com/yt-dlp/yt-dlp/blob/master/supportedsites.md)).
+2. Click the RetroTube Downloader icon in your toolbar.
+3. The popup automatically probes the current tab's URL and shows the
+   title, thumbnail, and duration once yt-dlp reads the page.
+4. Pick a tab:
+   - **VIDEO** — choose a max resolution, click **Download MP4**. Video and
+     audio are fetched separately at the best available quality up to your
+     chosen height and muxed into a single `.mp4` with ffmpeg.
+   - **AUDIO** — choose a container (MP3 / M4A / Opus / WAV) and a bitrate,
+     click **Download Audio**.
+   - **SUBS** — choose a language (manually-authored captions are listed
+     separately from auto-generated ones) and a format (SRT / VTT / ASS),
+     click **Download Subtitles**.
+5. Watch the segmented progress bar and the system log at the bottom of
+   the popup. You can close the popup while a download runs — it keeps
+   going in the background bridge process, and reopening the popup will
+   show you where it's at.
+6. **■ STOP** cancels the job outright, deletes whatever partial file it
+   had written so far, and drops it from the bridge's memory. The button
+   shows "STOPPING…" immediately; the actual cancellation usually lands
+   within a second, though it can take a little longer if it arrives
+   while yt-dlp is still resolving the video (before any bytes have
+   started downloading) or mid-merge in the final ffmpeg step.
+7. Finished files land in `~/Downloads/RetroTubeDownloader/` by default
+   (configurable — see below).
+
+**About the subtitle list:** only tracks that actually belong to the
+video are shown. Manually-authored captions are always real. For
+auto-generated captions, sites like YouTube can expose the same track
+translated on-the-fly into 100+ languages — RetroTube Downloader keeps
+only the video's own original auto-caption track and filters the rest
+out, so the language dropdown stays short and relevant.
+
+**About duplicated subtitle lines:** YouTube's raw automatic captions
+are a "rolling captions" format — each cue intentionally repeats part
+of the previous line, meant to be rendered as a smooth scroll by a
+player that understands it. Naively converting that raw format
+straight to SRT/VTT/ASS (which is what a lot of tools, and earlier
+versions of this one, do) carries the repetition straight into the
+file as visibly duplicated lines. RetroTube Downloader instead
+requests YouTube's own pre-deduplicated `srt` track as the source
+whenever it's available and converts from that, so the output doesn't
+have the duplication. This depends on the site actually offering a
+clean source format; it's confirmed reliable on YouTube, and falls
+back gracefully (with the standard duplication caveat) on sites that
+only expose a rolling-style track.
+
+**About filenames:** video and audio files are named
+`<title> [id]_<quality>.<ext>` — e.g. `My Video [xyz123]_720p.mp4` or
+`My Video [xyz123]_192k.mp3` — so you can tell which quality a file is
+at a glance, and downloading the same video at two different qualities
+never overwrites either one. Subtitle files use the plain
+`<title> [id].<lang>.<ext>` base (no quality suffix, since a subtitle
+track isn't tied to one quality, and no format tag either) so they
+still share the video's core name for media players that auto-detect
+subtitles sitting next to a video file. Downloading the same subtitle
+in multiple formats (e.g. SRT then ASS) keeps every format as its own
+file rather than the later one deleting the earlier one.
+
+---
+
+## Project structure
+
+```
+retrotube-downloader/
+├── README.md
+├── extension/
+│   ├── manifest.json          Manifest V3 config
+│   ├── popup.html / .css / .js  The popup UI
+│   ├── background.js          Owns the native messaging connection
+│   ├── help.html               In-extension troubleshooting page
+│   ├── icons/                  Extension icon (16/48/128px) + generator script
+│   └── fonts/                  Bundled "Press Start 2P" pixel font (OFL licensed)
+└── native-host/
+    ├── retrotube_host.py       The bridge: reads commands, runs yt-dlp/ffmpeg
+    ├── install.py              Registers the bridge with your browser(s)
+    └── requirements.txt        Python dependencies (yt-dlp)
+```
+
+---
+
+## Configuration
+
+The bridge script reads two optional environment variables (set them in
+your OS's environment before the browser launches, since the browser is
+what actually spawns the bridge process):
+
+| Variable | Purpose | Default |
+|---|---|---|
+| `RETROTUBE_DOWNLOAD_DIR` | Where finished files are saved | `~/Downloads/RetroTubeDownloader` |
+| `RETROTUBE_FFMPEG_PATH` | Full path to the `ffmpeg` executable, if it's not on your PATH | auto-detected via PATH |
+
+---
+
+## Troubleshooting
+
+**Status LED stays red / "Specified native messaging host not found"**
+- Make sure you fully restarted the browser after running `install.py`.
+- Double check the extension ID you passed to `install.py` matches the one
+  currently shown on the extensions page — it changes if you move/reload
+  the unpacked folder from a different path in some browsers.
+- Re-run `install.py` — it prints exactly which files/registry keys it
+  wrote, so you can confirm they exist.
+
+**"yt-dlp is not installed in this Python environment"**
+- You ran `install.py` with a different Python interpreter than the one
+  where you ran `pip install -r requirements.txt`. Re-run
+  `pip install -r requirements.txt` using the same interpreter you pass to
+  `install.py --python ...`.
+
+**"ffmpeg was not found"**
+- Install ffmpeg (see [Prerequisites](#prerequisites)) and make sure
+  `ffmpeg -version` works in a fresh terminal, or set
+  `RETROTUBE_FFMPEG_PATH`.
+
+**Downloads fail for a specific site**
+- yt-dlp updates frequently to keep up with site changes. Update it:
+  ```bash
+  pip install -U yt-dlp
+  ```
+
+**Windows: nothing happens at all**
+- Confirm `native-host/retrotube_host.bat` and
+  `native-host/com.retrotube.downloader.json` exist (created by
+  `install.py`) and that the registry keys under
+  `HKEY_CURRENT_USER\Software\Google\Chrome\NativeMessagingHosts\com.retrotube.downloader`
+  (or the equivalent Edge/Brave path) point at that `.json` file.
+
+---
+
+## Uninstalling
+
+1. Remove the extension from `chrome://extensions` (or the equivalent page).
+2. Remove the native messaging registration:
+   ```bash
+   cd retrotube-downloader/native-host
+   python3 install.py --uninstall
+   ```
+3. Delete the `retrotube-downloader` folder.
+
+---
+
+## A note on responsible use
+
+This tool is a generic front end for yt-dlp — it doesn't circumvent DRM
+and doesn't do anything yt-dlp itself can't already do from a terminal.
+Please only download content you own, have permission to download, or
+that's covered by the source site's terms and your local copyright law
+(e.g. content you have the rights to, Creative Commons/public-domain
+material, or your own uploads). Respect the terms of service of whatever
+site you're downloading from.
+
+---
+
+## Credits
+
+- [yt-dlp](https://github.com/yt-dlp/yt-dlp) — MIT-style Unlicense
+- [FFmpeg](https://ffmpeg.org/) — LGPL/GPL, installed separately by the user
+- "Press Start 2P" by Cody "CodeMan38" Boisclair — SIL Open Font License 1.1 (see `extension/fonts/OFL.txt`)

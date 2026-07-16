@@ -1,0 +1,17 @@
+# Python dependencies for the RetroTube Downloader native-messaging bridge
+# (native-host/retrotube_host.py)
+#
+# Install with:
+#   pip install -r requirements.txt
+#
+# NOTE: ffmpeg is a separate, non-Python binary that yt-dlp shells out
+# to for merging video+audio, extracting/transcoding audio, and
+# converting subtitle formats. It is NOT installable via pip — see the
+# "Install ffmpeg" section of README.md for OS-specific instructions.
+# It must either be on your system PATH, or pointed to explicitly with
+# the RETROTUBE_FFMPEG_PATH environment variable.
+
+# yt-dlp ships frequent releases to keep up with site changes, so this
+# is intentionally left unpinned — run `pip install -U -r requirements.txt`
+# occasionally to stay current.
+yt-dlp>=2024.12.6

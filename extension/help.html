@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<title>RetroTube Downloader — Setup Help</title>
+<style>
+  @font-face {
+    font-family: "Press Start 2P";
+    src: url("fonts/PressStart2P-Regular.ttf") format("truetype");
+  }
+  body {
+    background: #0d0818;
+    color: #eef0ff;
+    font-family: "JetBrains Mono", "Fira Code", ui-monospace, monospace;
+    max-width: 720px;
+    margin: 40px auto;
+    padding: 0 24px 60px;
+    line-height: 1.6;
+  }
+  h1 {
+    font-family: "Press Start 2P", monospace;
+    font-size: 18px;
+    color: #29f1ff;
+    text-shadow: 0 0 8px rgba(41,241,255,.5);
+  }
+  h2 {
+    font-family: "Press Start 2P", monospace;
+    font-size: 12px;
+    color: #ff2e88;
+    margin-top: 36px;
+  }
+  code, pre {
+    background: #1a0f2e;
+    border: 1px solid #3a2a5c;
+    border-radius: 4px;
+    padding: 2px 6px;
+    color: #ffcc00;
+  }
+  pre { padding: 12px; overflow-x: auto; }
+  a { color: #29f1ff; }
+  .led { display:inline-block; width:10px; height:10px; border-radius:50%; background:#ff5468; box-shadow:0 0 6px #ff5468; vertical-align:middle; margin-right:6px;}
+  ol, ul { padding-left: 22px; }
+  li { margin-bottom: 8px; }
+</style>
+</head>
+<body>
+  <h1>RETROTUBE DOWNLOADER<br>SETUP HELP</h1>
+
+  <p>
+    <span class="led"></span>
+    If the status light in the popup stays <b>red</b>, the extension can't
+    reach the local Python bridge that runs yt-dlp/ffmpeg on your machine.
+    This is expected until you complete the one-time native host install
+    described in <code>README.md</code>. Quick checklist:
+  </p>
+
+  <h2>1. PYTHON &amp; DEPENDENCIES</h2>
+  <ul>
+    <li>Python 3.9+ is installed and on your <code>PATH</code>.</li>
+    <li>You ran <code>pip install -r requirements.txt</code> inside <code>native-host/</code>.</li>
+    <li><code>ffmpeg</code> is installed and on your <code>PATH</code> (or its folder is set via the <code>RETROTUBE_FFMPEG_PATH</code> environment variable — see README).</li>
+  </ul>
+
+  <h2>2. NATIVE MESSAGING HOST REGISTERED</h2>
+  <ul>
+    <li>You ran <code>python native-host/install.py &lt;YOUR_EXTENSION_ID&gt;</code> after loading the unpacked extension.</li>
+    <li>The extension ID you used matches the one shown on <code>chrome://extensions</code> (or <code>edge://extensions</code>, <code>brave://extensions</code>, etc.) for RetroTube Downloader.</li>
+    <li>You fully closed and reopened the browser after installing the host (native messaging hosts are only picked up on browser start).</li>
+  </ul>
+
+  <h2>3. STILL RED?</h2>
+  <ol>
+    <li>Open the browser's extension errors page and check for a "Specified native messaging host not found" error.</li>
+    <li>Re-run <code>install.py</code> — it prints the exact path(s) it wrote to, so you can confirm the manifest landed in the right folder for your browser.</li>
+    <li>On Windows, confirm the registry keys under <code>HKEY_CURRENT_USER\Software\Google\Chrome\NativeMessagingHosts\com.retrotube.downloader</code> (or the equivalent path for Edge/Brave) point at the manifest file.</li>
+    <li>Try running <code>python native-host/retrotube_host.py</code> directly — if Python itself throws an import error, fix that first (usually a missing <code>yt-dlp</code> install).</li>
+  </ol>
+
+  <p>Full details live in the project's <code>README.md</code>.</p>
+</body>
+</html>

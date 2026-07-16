@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<title>RetroTube Downloader</title>
+<link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <div class="crt-frame" id="crtFrame">
+    <div class="scanlines" aria-hidden="true"></div>
+
+    <header>
+      <div class="brand">
+        <img class="brand-icon" src="icons/icon48.png" alt="" />
+        <h1>RETROTUBE<span>DOWNLOADER</span></h1>
+      </div>
+      <div class="header-controls">
+        <span id="connLed" class="led led-off" title="Bridge status: connecting…"></span>
+        <button id="themeToggle" class="power-switch" aria-label="Toggle dark / light mode" aria-pressed="false">
+          <span class="power-switch-track">
+            <span class="power-switch-thumb"></span>
+          </span>
+        </button>
+      </div>
+    </header>
+
+    <section id="videoCard" class="video-card">
+      <div class="thumb-wrap">
+        <img id="thumb" alt="" class="hidden" />
+        <div id="thumbPlaceholder" class="thumb-placeholder">NO<br />SIGNAL</div>
+      </div>
+      <div class="video-meta">
+        <p id="videoTitle" class="video-title">Detecting current tab&hellip;</p>
+        <p id="videoMeta" class="video-sub">&mdash;</p>
+      </div>
+    </section>
+
+    <nav class="tabs" role="tablist">
+      <button class="tab-btn active" data-tab="video" role="tab" aria-selected="true">VIDEO</button>
+      <button class="tab-btn" data-tab="audio" role="tab" aria-selected="false">AUDIO</button>
+      <button class="tab-btn" data-tab="subs" role="tab" aria-selected="false">SUBS</button>
+    </nav>
+
+    <section class="panel" id="panel-video" data-panel="video">
+      <label class="field-label" for="videoQuality">QUALITY</label>
+      <select id="videoQuality" class="retro-select">
+        <option value="">Probing video&hellip;</option>
+      </select>
+      <button id="downloadVideoBtn" class="retro-btn primary" disabled>&#8659; DOWNLOAD MP4</button>
+    </section>
+
+    <section class="panel hidden" id="panel-audio" data-panel="audio">
+      <label class="field-label" for="audioFormat">FORMAT</label>
+      <select id="audioFormat" class="retro-select">
+        <option value="mp3">MP3</option>
+        <option value="m4a">M4A (AAC)</option>
+        <option value="opus">OPUS</option>
+        <option value="wav">WAV (lossless)</option>
+      </select>
+      <label class="field-label" for="audioQuality">QUALITY</label>
+      <select id="audioQuality" class="retro-select">
+        <option value="best">Best available</option>
+        <option value="256">256 kbps</option>
+        <option value="192">192 kbps</option>
+        <option value="128">128 kbps</option>
+        <option value="96">96 kbps</option>
+        <option value="64">64 kbps</option>
+      </select>
+      <button id="downloadAudioBtn" class="retro-btn primary" disabled>&#8659; DOWNLOAD AUDIO</button>
+    </section>
+
+    <section class="panel hidden" id="panel-subs" data-panel="subs">
+      <label class="field-label" for="subLang">LANGUAGE</label>
+      <select id="subLang" class="retro-select">
+        <option value="">Probing video&hellip;</option>
+      </select>
+      <label class="field-label" for="subFormat">FORMAT</label>
+      <select id="subFormat" class="retro-select">
+        <option value="srt">SRT</option>
+        <option value="vtt">VTT</option>
+        <option value="ass">ASS</option>
+      </select>
+      <button id="downloadSubBtn" class="retro-btn primary" disabled>&#8659; DOWNLOAD SUBTITLES</button>
+    </section>
+
+    <section id="progressSection" class="progress-section hidden">
+      <div class="progress-label">
+        <span id="progressStage">DOWNLOADING</span>
+        <span id="progressPct">0%</span>
+      </div>
+      <div class="segment-bar"><div id="segmentFill" class="segment-fill"></div></div>
+      <div class="progress-sub">
+        <span id="progressSpeed"></span>
+        <span id="progressEta"></span>
+      </div>
+      <div class="progress-actions">
+        <button id="stopBtn" class="retro-btn danger">&#9632; STOP</button>
+      </div>
+    </section>
+
+    <section class="console">
+      <div class="console-title">SYSTEM LOG</div>
+      <div id="consoleLog" class="console-log" aria-live="polite"></div>
+    </section>
+
+    <footer>
+      <button id="helpBtn" class="link-btn">Bridge not detected? Setup help</button>
+    </footer>
+  </div>
+
+  <script src="popup.js"></script>
+</body>
+</html>
