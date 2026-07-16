@@ -54,13 +54,6 @@ from pathlib import Path
 
 try:
     import yt_dlp
-    # This is yt-dlp's own, officially-sanctioned cancellation signal --
-    # see its docstring in YoutubeDL.py: "Raise utils.DownloadCancelled(msg)
-    # to abort remaining downloads". Raising anything else (e.g. a custom
-    # exception class) from inside a hook risks being caught by one of
-    # yt-dlp's several narrow `except SomeSpecificError` retry blocks
-    # instead of unwinding all the way out, which is why Stop needs to
-    # use exactly this class rather than one we define ourselves.
     from yt_dlp.utils import DownloadCancelled
 except ImportError:
     yt_dlp = None
@@ -402,6 +395,67 @@ def probe(req):
     })
 
 
+def probe_playlist(req):
+    """Extract playlist metadata and entry list without downloading.
+    Uses flat extraction so we get titles/URLs quickly even for large
+    playlists — individual video probing happens on demand when each
+    entry's turn to download comes up in the queue."""
+    req_id = req.get("id")
+    url = req.get("url")
+    if not url:
+        send_error(req_id, "No URL provided to probe playlist.")
+        return
+    if not require_ytdlp(req_id):
+        return
+
+    opts = {
+        "quiet": True, "no_warnings": True,
+        "noplaylist": False,          # allow playlist extraction
+        "extract_flat": "in_playlist",  # list entries, don't resolve formats
+        "noprogress": True, "logtostderr": True,
+        "skip_download": True,
+    }
+
+    try:
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(url, download=False)
+    except Exception as e:
+        send_error(req_id, f"Could not read playlist info: {e}")
+        return
+
+    # If yt-dlp returned a single video (not a playlist), info won't have
+    # an "_type" of "playlist" — tell the extension to fall back to the
+    # normal single-video probe flow.
+    if info.get("_type") != "playlist":
+        send_message({
+            "id": req_id,
+            "type": "playlist_info",
+            "is_playlist": False,
+        })
+        return
+
+    entries = []
+    for i, entry in enumerate(info.get("entries") or [], start=1):
+        entries.append({
+            "index": i,
+            "title": entry.get("title") or f"Video {i}",
+            "url": entry.get("url") or entry.get("webpage_url") or "",
+            "duration_string": entry.get("duration_string") or entry.get("duration"),
+            "thumbnail": entry.get("thumbnail") or entry.get("thumbnails", [{}])[0].get("url") or "",
+            "id": entry.get("id") or "",
+        })
+
+    send_message({
+        "id": req_id,
+        "type": "playlist_info",
+        "is_playlist": True,
+        "title": info.get("title") or "Untitled Playlist",
+        "uploader": info.get("uploader"),
+        "entry_count": len(entries),
+        "entries": entries,
+    })
+
+
 def download_video(req):
     req_id = req.get("id")
     url = req.get("url")
@@ -515,49 +569,8 @@ def download_subtitle(req):
         "writesubtitles": not auto,
         "writeautomaticsub": auto,
         "subtitleslangs": [lang],
-        # Prefer "srt" as the SOURCE format, not just the final one.
-        # YouTube's automatic captions are natively a "rolling captions"
-        # format: each cue intentionally repeats part of the previous
-        # line (for a smooth scroll effect), which is correct when
-        # rendered by a player that understands the embedded per-word
-        # timing tags, but a flat file (or a naive vtt->srt conversion)
-        # just shows that repetition as duplicated lines. YouTube's API
-        # can also hand back an already-deduplicated "srt" track
-        # directly (see yt-dlp issue #1734 / PR #13411); requesting
-        # that as the source -- regardless of which format the user
-        # actually wants -- avoids the duplication instead of trying to
-        # patch it after the fact. ttml/vtt remain as fallbacks for
-        # sites (or languages) where a native srt track isn't offered.
         "subtitlesformat": "srt/ttml/vtt/best",
-        # Deliberately NOT tagging the filename with the subtitle
-        # format (e.g. no "[srt]"/"[ass]" marker) -- the subtitle's
-        # base filename matches the video's own "title [id]" naming so
-        # a media player can associate them, just without the video's
-        # quality suffix (a subtitle track isn't tied to one quality).
-        #
-        # keepvideo matters here for a less obvious reason: every
-        # format requested for the same video+language shares that
-        # same base filename by design (see above), and when the
-        # target format differs from the fetched source ("srt"),
-        # FFmpegSubtitlesConvertorPP deletes the source file once
-        # conversion finishes -- normally reasonable cleanup, but since
-        # that source path is identical to a previous job's *own* final
-        # output (e.g. an earlier plain "srt" download), downloading
-        # the same subtitle again as "ass" would silently delete the
-        # previously-downloaded .srt file as if it were just a leftover
-        # intermediate. keepvideo (yt-dlp's generic "don't delete
-        # postprocessor intermediates" switch) stops that, so every
-        # format the user asks for coexists as its own file.
         "keepvideo": True,
-        # 'when': 'before_dl' is required -- it's what yt-dlp's own
-        # --convert-subs CLI flag uses internally. Without it, this
-        # postprocessor defaults to running at the 'post_process'
-        # stage, which is too late: by then the subtitle file has
-        # already been finalized/moved, so the convertor silently
-        # can't find it and no-ops (only visible as a suppressed
-        # warning under quiet mode). That's why every format used to
-        # come out as the raw fetched .vtt regardless of what was
-        # requested, and why SRT/ASS never actually got converted.
         "postprocessors": [{
             "key": "FFmpegSubtitlesConvertor",
             "format": sub_format,
@@ -605,6 +618,7 @@ def ping(req):
 
 ACTIONS = {
     "probe": probe,
+    "probe_playlist": probe_playlist,
     "download_video": download_video,
     "download_audio": download_audio,
     "download_subtitle": download_subtitle,

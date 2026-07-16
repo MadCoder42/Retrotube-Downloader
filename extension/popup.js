@@ -36,6 +36,24 @@ const els = {
   stopBtn: $("#stopBtn"),
   consoleLog: $("#consoleLog"),
   helpBtn: $("#helpBtn"),
+
+  // Playlist elements
+  playlistInfo: $("#playlistInfo"),
+  playlistTitle: $("#playlistTitle"),
+  playlistMeta: $("#playlistMeta"),
+  playlistEntryList: $("#playlistEntryList"),
+  playlistNone: $("#playlistNone"),
+  cooldownInput: $("#cooldownInput"),
+  playlistDownloadType: $("#playlistDownloadType"),
+  playlistVideoQuality: $("#playlistVideoQuality"),
+  playlistAudioFormat: $("#playlistAudioFormat"),
+  playlistAudioQuality: $("#playlistAudioQuality"),
+  playlistVideoOpts: $("#playlistVideoOpts"),
+  playlistAudioOpts: $("#playlistAudioOpts"),
+  downloadPlaylistBtn: $("#downloadPlaylistBtn"),
+  stopPlaylistBtn: $("#stopPlaylistBtn"),
+  playlistProgressLabel: $("#playlistProgressLabel"),
+  playlistProgressText: $("#playlistProgressText"),
 };
 
 let currentUrl = null;
@@ -43,6 +61,15 @@ let currentTabId = null;
 let lastInfo = null;
 let jobInFlight = false;
 let currentJobId = null;
+
+let playlistState = {
+  detected: false,
+  info: null,          // {title, video_count, uploader}
+  entries: [],          // [{title, url, duration_string, id}]
+  running: false,
+  currentIndex: -1,
+  completedCount: 0,
+};
 
 /* ------------------------------------------------------------------ */
 /* Theme                                                                */
@@ -128,6 +155,129 @@ function humanSize(bytes) {
   return `${n.toFixed(1)}${units[i]}`;
 }
 
+/* ------------------------------------------------------------------ */
+/* Playlist helpers                                                    */
+/* ------------------------------------------------------------------ */
+
+function detectPlaylistUrl(url) {
+  if (!url) return false;
+  try {
+    const u = new URL(url);
+    return u.searchParams.has("list") || u.pathname.includes("/playlist");
+  } catch (e) {
+    return false;
+  }
+}
+
+function switchToTab(tabName) {
+  els.tabs.forEach((b) => {
+    const match = b.dataset.tab === tabName;
+    b.classList.toggle("active", match);
+    b.setAttribute("aria-selected", String(match));
+  });
+  els.panels.forEach((p) => p.classList.toggle("hidden", p.dataset.panel !== tabName));
+}
+
+function renderPlaylistInfo(info) {
+  if (!info) return;
+  playlistState.info = info;
+  els.playlistInfo.classList.remove("hidden");
+  els.playlistNone.classList.add("hidden");
+  els.playlistTitle.textContent = info.title || "Untitled Playlist";
+  const bits = [];
+  if (info.video_count || info.entry_count) {
+    bits.push(`${info.video_count || info.entry_count} videos`);
+  }
+  if (info.uploader) bits.push(info.uploader);
+  els.playlistMeta.textContent = bits.join(" · ") || "—";
+}
+
+function renderPlaylistEntries(entries) {
+  playlistState.entries = entries;
+  playlistState.detected = true;
+  els.playlistEntryList.innerHTML = "";
+  els.playlistEntryList.classList.remove("hidden");
+  els.playlistNone.classList.add("hidden");
+
+  if (!entries || entries.length === 0) {
+    els.playlistNone.classList.remove("hidden");
+    els.playlistNone.innerHTML = "No videos found<br>in this playlist";
+    els.downloadPlaylistBtn.disabled = true;
+    return;
+  }
+
+  entries.forEach((entry, i) => {
+    const div = document.createElement("div");
+    div.className = "playlist-entry";
+    div.dataset.index = i;
+
+    const idxSpan = document.createElement("span");
+    idxSpan.className = "entry-index";
+    idxSpan.textContent = String(i + 1).padStart(2, "0");
+
+    const titleSpan = document.createElement("span");
+    titleSpan.className = "entry-title";
+    titleSpan.textContent = entry.title || `Video ${i + 1}`;
+    titleSpan.title = entry.title || "";
+
+    const durSpan = document.createElement("span");
+    durSpan.className = "entry-duration";
+    durSpan.textContent = entry.duration_string || "";
+
+    div.appendChild(idxSpan);
+    div.appendChild(titleSpan);
+    div.appendChild(durSpan);
+    els.playlistEntryList.appendChild(div);
+  });
+
+  els.downloadPlaylistBtn.disabled = playlistState.running;
+}
+
+function updatePlaylistEntryStates(currentIndex, completedCount) {
+  const items = els.playlistEntryList.querySelectorAll(".playlist-entry");
+  items.forEach((item) => {
+    const idx = Number(item.dataset.index);
+    item.classList.remove("entry-done", "entry-current");
+    if (idx < completedCount) {
+      item.classList.add("entry-done");
+    } else if (idx === currentIndex) {
+      item.classList.add("entry-current");
+      item.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    }
+  });
+}
+
+function showPlaylistProgress(data) {
+  const { currentIndex, completedCount, totalCount, status } = data;
+
+  playlistState.running = (status !== "finished" && status !== "stopped");
+  playlistState.currentIndex = currentIndex;
+  playlistState.completedCount = completedCount;
+
+  els.playlistProgressLabel.classList.remove("hidden");
+  els.playlistProgressText.textContent =
+    `PLAYLIST: ${completedCount}/${totalCount} done`;
+
+  updatePlaylistEntryStates(currentIndex, completedCount);
+
+  els.downloadPlaylistBtn.classList.add("hidden");
+  els.stopPlaylistBtn.classList.remove("hidden");
+  els.stopPlaylistBtn.disabled = false;
+}
+
+function hidePlaylistProgress() {
+  els.playlistProgressLabel.classList.add("hidden");
+  els.downloadPlaylistBtn.classList.remove("hidden");
+  els.stopPlaylistBtn.classList.add("hidden");
+
+  const items = els.playlistEntryList.querySelectorAll(".playlist-entry");
+  items.forEach((item) => item.classList.remove("entry-done", "entry-current"));
+}
+
+/* ------------------------------------------------------------------ */
+/* Video info / quality population                                     */
+/* ------------------------------------------------------------------ */
+
 function renderInfo(info) {
   lastInfo = info;
 
@@ -146,7 +296,7 @@ function renderInfo(info) {
     els.thumbPlaceholder.classList.remove("hidden");
   }
 
-  // --- video qualities ---
+  // --- video qualities (main video tab) ---
   els.videoQuality.innerHTML = "";
   const heights = (info.video_heights || []).slice().sort((a, b) => b - a);
   if (heights.length === 0) {
@@ -163,6 +313,22 @@ function renderInfo(info) {
       els.videoQuality.appendChild(opt);
     }
     els.downloadVideoBtn.disabled = false;
+  }
+
+  // --- playlist video quality (mirrors main tab) ---
+  els.playlistVideoQuality.innerHTML = "";
+  if (heights.length === 0) {
+    const opt = document.createElement("option");
+    opt.value = "";
+    opt.textContent = "No video streams found";
+    els.playlistVideoQuality.appendChild(opt);
+  } else {
+    for (const h of heights) {
+      const opt = document.createElement("option");
+      opt.value = String(h);
+      opt.textContent = `${h}p${h >= 2160 ? " (4K)" : h >= 1440 ? " (2K)" : ""}`;
+      els.playlistVideoQuality.appendChild(opt);
+    }
   }
 
   // --- subtitle languages ---
@@ -196,6 +362,10 @@ function setJobInFlight(inFlight) {
   els.downloadAudioBtn.disabled = inFlight || !lastInfo;
   els.downloadSubBtn.disabled = inFlight || !lastInfo || (lastInfo.subtitles || []).length === 0;
   els.stopBtn.disabled = !inFlight;
+
+  // Playlist buttons
+  const canPlaylistDownload = playlistState.detected && playlistState.entries.length > 0;
+  els.downloadPlaylistBtn.disabled = inFlight || !canPlaylistDownload;
   if (!inFlight) currentJobId = null;
 }
 
@@ -258,6 +428,34 @@ chrome.runtime.onMessage.addListener((msg) => {
       hideProgress();
       appendLog(`ERROR: ${msg.data.message}`);
       break;
+
+    case "playlist_info":
+      if (msg.data.is_playlist === false) {
+        // URL wasn't a playlist — fall back to normal single-video view
+        playlistState.detected = false;
+        els.playlistNone.classList.remove("hidden");
+        els.playlistNone.innerHTML = "This URL is not a playlist";
+      } else {
+        renderPlaylistInfo(msg.data);
+        renderPlaylistEntries(msg.data.entries || []);
+      }
+      break;
+
+    case "playlist_progress":
+      showPlaylistProgress(msg.data);
+      setJobInFlight(true);
+      break;
+
+    case "playlist_finished":
+      hidePlaylistProgress();
+      playlistState.running = false;
+      setJobInFlight(false);
+      if (msg.data.status === "finished") {
+        appendLog(`✔ Playlist complete: ${msg.data.completedCount}/${msg.data.totalCount} videos`);
+      } else if (msg.data.status === "stopped") {
+        appendLog(`⏹ Playlist stopped: ${msg.data.completedCount}/${msg.data.totalCount} videos`);
+      }
+      break;
   }
 });
 
@@ -299,8 +497,63 @@ els.downloadSubBtn.addEventListener("click", () => {
 });
 
 els.stopBtn.addEventListener("click", () => {
+  if (playlistState.running) {
+    // In playlist mode, stop the entire queue
+    chrome.runtime.sendMessage({ cmd: "stop_playlist" });
+    return;
+  }
   if (!currentJobId) return;
   chrome.runtime.sendMessage({ cmd: "cancel_job", id: uid(), jobId: currentJobId });
+});
+
+els.stopPlaylistBtn.addEventListener("click", () => {
+  if (!playlistState.running) return;
+  chrome.runtime.sendMessage({ cmd: "stop_playlist" });
+});
+
+els.downloadPlaylistBtn.addEventListener("click", () => {
+  if (!playlistState.detected || playlistState.running || !playlistState.entries.length) return;
+
+  const downloadType = els.playlistDownloadType.value;
+  const cooldownSeconds = Math.max(0, parseInt(els.cooldownInput.value, 10) || 5);
+
+  let downloadOpts = {};
+  if (downloadType === "video") {
+    const height = Number(els.playlistVideoQuality.value);
+    const label = els.playlistVideoQuality.selectedOptions[0]?.textContent || `${height}p`;
+    if (!height) {
+      appendLog("ERROR: Select a quality before downloading");
+      return;
+    }
+    downloadOpts = { height, height_label: label };
+  } else {
+    downloadOpts = {
+      format: els.playlistAudioFormat.value,
+      quality: els.playlistAudioQuality.value,
+    };
+  }
+
+  playlistState.running = true;
+  els.downloadPlaylistBtn.classList.add("hidden");
+  els.stopPlaylistBtn.classList.remove("hidden");
+  els.stopPlaylistBtn.disabled = false;
+
+  setJobInFlight(true);
+  appendLog(`Starting playlist download: ${playlistState.entries.length} videos, ${cooldownSeconds}s cooldown`);
+
+  chrome.runtime.sendMessage({
+    cmd: "start_playlist",
+    downloadType,
+    downloadOpts,
+    cooldownSeconds,
+  });
+});
+
+// Toggle video/audio options in playlist panel
+els.playlistDownloadType.addEventListener("change", () => {
+  const isAudio = els.playlistDownloadType.value === "audio";
+  els.playlistVideoOpts.classList.toggle("hidden", isAudio);
+  els.playlistAudioOpts.classList.toggle("hidden", !isAudio);
 });
 
 els.helpBtn.addEventListener("click", () => {
@@ -321,6 +574,23 @@ async function boot() {
   if (state) {
     setConnected(!!state.connected);
     if (Array.isArray(state.log)) renderLog(state.log);
+
+    // Restore playlist state if we're on the same playlist URL
+    if (state.playlist && state.playlist.url === currentUrl && state.playlist.entries.length > 0) {
+      renderPlaylistInfo(state.playlist.info);
+      renderPlaylistEntries(state.playlist.entries);
+      if (state.playlist.status === "running") {
+        showPlaylistProgress({
+          currentIndex: state.playlist.currentIndex,
+          completedCount: state.playlist.completedCount,
+          totalCount: state.playlist.entries.length,
+          status: "running",
+        });
+        setJobInFlight(true);
+      }
+      switchToTab("playlist");
+    }
+
     if (state.info && state.currentUrl === currentUrl) {
       renderInfo(state.info);
     }
@@ -337,9 +607,31 @@ async function boot() {
     return;
   }
 
-  if (!state || !state.info || state.currentUrl !== currentUrl) {
-    els.videoTitle.textContent = "Probing current tab with yt-dlp…";
-    await send("probe", { url: currentUrl });
+  const isPlaylist = detectPlaylistUrl(currentUrl);
+
+  if (isPlaylist) {
+    // Auto-switch to playlist tab
+    switchToTab("playlist");
+    els.playlistNone.classList.add("hidden");
+    els.playlistInfo.classList.remove("hidden");
+    els.playlistTitle.textContent = "Probing playlist…";
+    playlistState.detected = false;
+
+    // If we already restored state above, skip reprobing
+    if (!(state && state.playlist && state.playlist.url === currentUrl && state.playlist.entries.length > 0)) {
+      await send("probe_playlist", { url: currentUrl });
+    }
+
+    // Also probe a single video for the quality dropdowns
+    if (!state || !state.info || state.currentUrl !== currentUrl) {
+      els.videoTitle.textContent = "Probing current tab with yt-dlp…";
+      await send("probe", { url: currentUrl });
+    }
+  } else {
+    if (!state || !state.info || state.currentUrl !== currentUrl) {
+      els.videoTitle.textContent = "Probing current tab with yt-dlp…";
+      await send("probe", { url: currentUrl });
+    }
   }
 }
 

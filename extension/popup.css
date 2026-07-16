@@ -226,7 +226,7 @@ header {
 /* ---------------------------------------------------------------- */
 .tabs {
   display: grid;
-  grid-template-columns: 1fr 1fr 1fr;
+  grid-template-columns: 1fr 1fr 1fr 1fr;
   gap: 4px;
   margin-bottom: 10px;
   position: relative;
@@ -366,6 +366,122 @@ body.light-theme .retro-btn.primary { color: #f4f7e4; }
   border-color: var(--danger);
 }
 .retro-btn.danger:not(:disabled):hover { background: var(--danger); color: #10091f; }
+
+/* ---------------------------------------------------------------- */
+/* Playlist panel                                                     */
+/* ---------------------------------------------------------------- */
+.playlist-info {
+  margin-bottom: 8px;
+}
+
+.playlist-title {
+  font-family: var(--font-pixel);
+  font-size: 8px;
+  color: var(--accent-1);
+  margin: 4px 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.playlist-meta {
+  font-size: 9px;
+  color: var(--ink-dim);
+  margin: 2px 0 0;
+}
+
+.playlist-none {
+  font-family: var(--font-pixel);
+  font-size: 7px;
+  color: var(--ink-dim);
+  text-align: center;
+  padding: 16px 8px;
+  line-height: 1.8;
+}
+
+/* Scrollable entry list */
+.playlist-entry-list {
+  max-height: 160px;
+  overflow-y: auto;
+  margin-bottom: 8px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--bg-well);
+}
+
+.playlist-entry {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 6px;
+  border-bottom: 1px solid var(--line);
+  font-size: 9px;
+}
+
+.playlist-entry:last-child {
+  border-bottom: none;
+}
+
+.playlist-entry .entry-index {
+  font-family: var(--font-pixel);
+  font-size: 7px;
+  color: var(--accent-3);
+  min-width: 22px;
+  flex: none;
+}
+
+.playlist-entry .entry-title {
+  flex: 1;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.playlist-entry .entry-duration {
+  font-family: var(--font-pixel);
+  font-size: 7px;
+  color: var(--ink-dim);
+  flex: none;
+}
+
+/* State markers on entries */
+.playlist-entry.entry-done {
+  opacity: 0.5;
+}
+
+.playlist-entry.entry-done .entry-index {
+  color: var(--ok);
+}
+
+.playlist-entry.entry-current {
+  background: var(--bg-panel-2);
+}
+
+.playlist-entry.entry-current .entry-index {
+  color: var(--accent-2);
+}
+
+/* Scrollbar styling for entry list */
+.playlist-entry-list::-webkit-scrollbar {
+  width: 5px;
+}
+.playlist-entry-list::-webkit-scrollbar-track {
+  background: var(--bg-deep);
+}
+.playlist-entry-list::-webkit-scrollbar-thumb {
+  background: var(--line);
+  border-radius: 2px;
+}
+
+/* Playlist overall progress label */
+.playlist-progress-label {
+  font-family: var(--font-pixel);
+  font-size: 7px;
+  color: var(--accent-3);
+  margin-bottom: 6px;
+  text-align: center;
+}
 
 /* ---------------------------------------------------------------- */
 /* Console log                                                       */

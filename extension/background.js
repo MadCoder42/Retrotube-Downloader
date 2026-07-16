@@ -43,9 +43,78 @@ function stopKeepAlive() {
   chrome.alarms.clear(KEEP_ALIVE_ALARM);
 }
 
+const PLAYLIST_COOLDOWN_ALARM = "retrotube-playlist-cooldown";
+
+function resetPlaylistState() {
+  state.playlist.url = null;
+  state.playlist.info = null;
+  state.playlist.entries = [];
+  state.playlist.currentIndex = -1;
+  state.playlist.completedCount = 0;
+  state.playlist.status = "idle";
+}
+
+function advancePlaylistQueue() {
+  const pl = state.playlist;
+  if (pl.status !== "running") return;
+
+  const nextIndex = pl.currentIndex + 1;
+  if (nextIndex >= pl.entries.length) {
+    // All done
+    finishPlaylist();
+    return;
+  }
+
+  pl.currentIndex = nextIndex;
+  const entry = pl.entries[pl.currentIndex];
+  const jobId = uid();
+
+  state.currentJobId = jobId;
+  state.currentUrl = entry.url;
+  startKeepAlive();
+
+  const action = pl.downloadType === "audio" ? "download_audio" : "download_video";
+  const payload = {
+    action,
+    id: jobId,
+    url: entry.url,
+    ...pl.downloadOpts,
+  };
+
+  pushLog(`Playlist [${pl.currentIndex + 1}/${pl.entries.length}]: "${entry.title}"`);
+  sendToNative(payload);
+
+  broadcast("playlist_progress", {
+    currentIndex: pl.currentIndex,
+    completedCount: pl.completedCount,
+    totalCount: pl.entries.length,
+    currentTitle: entry.title,
+    status: "downloading",
+  });
+  persistState();
+}
+
+function finishPlaylist() {
+  const pl = state.playlist;
+  pushLog(`Playlist done: ${pl.completedCount}/${pl.entries.length} videos downloaded.`);
+  broadcast("playlist_finished", {
+    completedCount: pl.completedCount,
+    totalCount: pl.entries.length,
+    status: "finished",
+  });
+  state.currentJobId = null;
+  stopKeepAlive();
+  resetPlaylistState();
+  persistState();
+}
+
 chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name === PLAYLIST_COOLDOWN_ALARM) {
+    advancePlaylistQueue();
+    return;
+  }
   if (alarm.name !== KEEP_ALIVE_ALARM) return;
-  if (!state.currentJobId) {
+  if (!state.currentJobId && state.playlist.status !== "running") {
     stopKeepAlive();
     return;
   }
@@ -74,6 +143,19 @@ let state = {
   result: null,    // last "finished" payload
   currentJobId: null, // id of the in-flight download_* job, if any (backs Stop/cancel)
   log: [],         // rolling console-style log for the popup's terminal view
+
+  // Playlist queue state
+  playlist: {
+    url: null,              // playlist URL being processed
+    info: null,             // {title, uploader, video_count}
+    entries: [],            // [{title, url, duration, duration_string, id}]
+    currentIndex: -1,       // 0-based index of downloading entry (-1 = none started)
+    completedCount: 0,      // how many have finished successfully
+    cooldownSeconds: 5,     // delay between downloads
+    downloadType: "video",  // "video" or "audio"
+    downloadOpts: {},       // extra opts for download_video / download_audio
+    status: "idle",         // "idle" | "running" | "stopped"
+  },
 };
 
 function pushLog(line) {
@@ -91,8 +173,15 @@ async function restoreState() {
   try {
     const saved = await chrome.storage.session.get("retrotubeState");
     if (saved && saved.retrotubeState) {
-      state = { ...state, ...saved.retrotubeState };
-      if (state.currentJobId) startKeepAlive();
+      // Merge, but guard the nested playlist object so a partial save
+      // (e.g. from an older version without playlist fields) doesn't
+      // clobber the default playlist shape.
+      const restored = saved.retrotubeState;
+      if (!restored.playlist) {
+        restored.playlist = { ...state.playlist };
+      }
+      state = { ...state, ...restored };
+      if (state.currentJobId || state.playlist.status === "running") startKeepAlive();
     }
   } catch (e) {
     /* storage.session may not be ready yet on very first install */
@@ -158,19 +247,72 @@ function handleNativeMessage(msg) {
   } else if (type === "finished") {
     state.progress = null;
     state.result = msg;
-    if (state.currentJobId === msg.id) { state.currentJobId = null; stopKeepAlive(); }
     pushLog(`Finished: ${msg.filepath || msg.message || "done"}`);
     broadcast("finished", msg);
+
+    if (state.playlist.status === "running" && state.currentJobId === msg.id) {
+      // Playlist mode: count completion, then cooldown before next item
+      state.playlist.completedCount++;
+      state.currentJobId = null;
+      persistState();
+      broadcast("playlist_progress", {
+        currentIndex: state.playlist.currentIndex,
+        completedCount: state.playlist.completedCount,
+        totalCount: state.playlist.entries.length,
+        status: "cooldown",
+      });
+      // Schedule next item after cooldown
+      const delayMin = Math.max(0, state.playlist.cooldownSeconds) / 60;
+      chrome.alarms.create(PLAYLIST_COOLDOWN_ALARM, { delayInMinutes: delayMin });
+      // Keep keep-alive running during cooldown
+    } else {
+      if (state.currentJobId === msg.id) { state.currentJobId = null; stopKeepAlive(); }
+    }
   } else if (type === "cancelled") {
     state.progress = null;
-    if (state.currentJobId === msg.id) { state.currentJobId = null; stopKeepAlive(); }
     pushLog(`Cancelled: ${msg.message || "download stopped and removed"}`);
     broadcast("cancelled", msg);
+
+    if (state.playlist.status === "running" && state.currentJobId === msg.id) {
+      // User stopped the queue — halt entirely
+      state.playlist.status = "stopped";
+      state.currentJobId = null;
+      stopKeepAlive();
+      broadcast("playlist_finished", {
+        completedCount: state.playlist.completedCount,
+        totalCount: state.playlist.entries.length,
+        status: "stopped",
+      });
+      resetPlaylistState();
+    } else {
+      if (state.currentJobId === msg.id) { state.currentJobId = null; stopKeepAlive(); }
+    }
   } else if (type === "error") {
     state.progress = null;
-    if (state.currentJobId === msg.id) { state.currentJobId = null; stopKeepAlive(); }
     pushLog(`ERROR: ${msg.message}`);
     broadcast("error", msg);
+
+    if (state.playlist.status === "running" && state.currentJobId === msg.id) {
+      // Error on current playlist item — skip it and continue the queue
+      pushLog(`Skipping playlist item due to error, continuing...`);
+      state.currentJobId = null;
+      persistState();
+      const delayMin = Math.max(0, state.playlist.cooldownSeconds) / 60;
+      chrome.alarms.create(PLAYLIST_COOLDOWN_ALARM, { delayInMinutes: delayMin });
+    } else {
+      if (state.currentJobId === msg.id) { state.currentJobId = null; stopKeepAlive(); }
+    }
+  } else if (type === "playlist_info") {
+    // Playlist probe result — cache in state and forward to popup
+    state.playlist.info = {
+      title: msg.title,
+      uploader: msg.uploader,
+      video_count: msg.entry_count || msg.video_count,
+    };
+    state.playlist.entries = msg.entries || [];
+    state.playlist.url = state.currentUrl;
+    pushLog(`Got playlist info: "${msg.title || "untitled"}" — ${state.playlist.entries.length} videos`);
+    broadcast("playlist_info", msg);
   } else if (type === "log") {
     pushLog(msg.message);
   } else {
@@ -253,6 +395,48 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         auto: !!msg.auto,
       });
       sendResponse({ ok });
+      return true;
+    }
+
+    case "probe_playlist": {
+      state.currentUrl = msg.url;
+      state.info = null;
+      state.playlist.info = null;
+      state.playlist.entries = [];
+      pushLog(`Probing playlist: ${msg.url}`);
+      const ok = sendToNative({ action: "probe_playlist", id: msg.id, url: msg.url });
+      sendResponse({ ok });
+      return true;
+    }
+
+    case "start_playlist": {
+      state.playlist.status = "running";
+      state.playlist.currentIndex = -1;
+      state.playlist.completedCount = 0;
+      state.playlist.downloadType = msg.downloadType || "video";
+      state.playlist.downloadOpts = msg.downloadOpts || {};
+      state.playlist.cooldownSeconds = msg.cooldownSeconds != null ? msg.cooldownSeconds : 5;
+      pushLog(`Starting playlist download (${state.playlist.entries.length} videos, cooldown ${state.playlist.cooldownSeconds}s)`);
+      advancePlaylistQueue();
+      sendResponse({ ok: true });
+      return true;
+    }
+
+    case "stop_playlist": {
+      // Cancel current job (if any) and halt the queue entirely
+      if (state.currentJobId) {
+        sendToNative({ action: "cancel_job", id: uid(), job_id: state.currentJobId });
+      }
+      state.playlist.status = "stopped";
+      pushLog("Playlist download stopped by user.");
+      broadcast("playlist_finished", {
+        completedCount: state.playlist.completedCount,
+        totalCount: state.playlist.entries.length,
+        status: "stopped",
+      });
+      resetPlaylistState();
+      stopKeepAlive();
+      sendResponse({ ok: true });
       return true;
     }
 

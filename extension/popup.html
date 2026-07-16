@@ -39,6 +39,7 @@
       <button class="tab-btn active" data-tab="video" role="tab" aria-selected="true">VIDEO</button>
       <button class="tab-btn" data-tab="audio" role="tab" aria-selected="false">AUDIO</button>
       <button class="tab-btn" data-tab="subs" role="tab" aria-selected="false">SUBS</button>
+      <button class="tab-btn" data-tab="playlist" role="tab" aria-selected="false">PLST</button>
     </nav>
 
     <section class="panel" id="panel-video" data-panel="video">
@@ -83,7 +84,69 @@
       <button id="downloadSubBtn" class="retro-btn primary" disabled>&#8659; DOWNLOAD SUBTITLES</button>
     </section>
 
+    <section class="panel hidden" id="panel-playlist" data-panel="playlist">
+      <!-- Playlist info header -->
+      <div id="playlistInfo" class="playlist-info hidden">
+        <label class="field-label">PLAYLIST</label>
+        <p id="playlistTitle" class="playlist-title"></p>
+        <p id="playlistMeta" class="playlist-meta"></p>
+      </div>
+
+      <!-- No playlist message (shown when not on a playlist URL) -->
+      <p id="playlistNone" class="playlist-none">Navigate to a playlist URL<br>(youtube.com/playlist?list=&hellip;)</p>
+
+      <!-- Entry list -->
+      <div id="playlistEntryList" class="playlist-entry-list hidden">
+        <!-- Populated dynamically by JS -->
+      </div>
+
+      <!-- Cooldown input -->
+      <label class="field-label" for="cooldownInput">COOLDOWN (SEC)</label>
+      <input id="cooldownInput" type="number" class="retro-select" value="5" min="0" max="300" step="1" />
+
+      <!-- Download type -->
+      <label class="field-label">TYPE</label>
+      <select id="playlistDownloadType" class="retro-select">
+        <option value="video">VIDEO (MP4)</option>
+        <option value="audio">AUDIO</option>
+      </select>
+
+      <!-- Video quality (shown when type=video) -->
+      <div id="playlistVideoOpts">
+        <label class="field-label" for="playlistVideoQuality">QUALITY</label>
+        <select id="playlistVideoQuality" class="retro-select">
+          <option value="">Probe a single video first&hellip;</option>
+        </select>
+      </div>
+
+      <!-- Audio format + quality (shown when type=audio) -->
+      <div id="playlistAudioOpts" class="hidden">
+        <label class="field-label" for="playlistAudioFormat">FORMAT</label>
+        <select id="playlistAudioFormat" class="retro-select">
+          <option value="mp3">MP3</option>
+          <option value="m4a">M4A (AAC)</option>
+          <option value="opus">OPUS</option>
+          <option value="wav">WAV (lossless)</option>
+        </select>
+        <label class="field-label" for="playlistAudioQuality">QUALITY</label>
+        <select id="playlistAudioQuality" class="retro-select">
+          <option value="best">Best available</option>
+          <option value="256">256 kbps</option>
+          <option value="192">192 kbps</option>
+          <option value="128">128 kbps</option>
+          <option value="96">96 kbps</option>
+          <option value="64">64 kbps</option>
+        </select>
+      </div>
+
+      <button id="downloadPlaylistBtn" class="retro-btn primary" disabled>&#8659; DOWNLOAD PLAYLIST</button>
+      <button id="stopPlaylistBtn" class="retro-btn danger hidden">&#9632; STOP QUEUE</button>
+    </section>
+
     <section id="progressSection" class="progress-section hidden">
+      <div id="playlistProgressLabel" class="playlist-progress-label hidden">
+        <span id="playlistProgressText"></span>
+      </div>
       <div class="progress-label">
         <span id="progressStage">DOWNLOADING</span>
         <span id="progressPct">0%</span>
