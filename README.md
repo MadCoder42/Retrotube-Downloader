@@ -182,7 +182,11 @@ in the popup header:
 4. Pick a tab:
    - **VIDEO** — choose a max resolution, click **Download MP4**. Video and
      audio are fetched separately at the best available quality up to your
-     chosen height and muxed into a single `.mp4` with ffmpeg.
+     chosen height and muxed into a single `.mp4` with ffmpeg. MP4 is the
+     default and what YouTube and similar sites produce; the fallback chain
+     only drops to `.mkv`/`.webm` on sites that genuinely don't offer an MP4
+     stream, since a transcoded-into-MP4 file would be heavier and lower
+     quality than just keeping the source container.
    - **AUDIO** — choose a container (MP3 / M4A / Opus / WAV) and a bitrate,
      click **Download Audio**.
    - **SUBS** — choose a language (manually-authored captions are listed
@@ -200,6 +204,16 @@ in the popup header:
    started downloading) or mid-merge in the final ffmpeg step.
 7. Finished files land in `~/Downloads/RetroTubeDownloader/` by default
    (configurable — see below).
+
+**About playlists:** the extension asks yt-dlp whether the current URL is a
+playlist rather than guessing from the URL shape, so it works on playlists
+across every supported site — YouTube `?list=` links, but also Twitch channels
+and past broadcasts, SoundCloud sets, Vimeo showcases, Bilibili collections,
+and the rest. When yt-dlp reports a playlist, the **PLST** tab opens with the
+entry list and a per-video queue; when it reports a single video, you stay on
+the VIDEO/AUDIO/SUBS tabs as usual. (Some sites gate content behind a login or
+geo-restriction that yt-dlp can't reach without cookies — that's a separate
+yt-dlp configuration concern, not something this extension controls.)
 
 **About the subtitle list:** only tracks that actually belong to the
 video are shown. Manually-authored captions are always real. For

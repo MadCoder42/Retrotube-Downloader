@@ -159,16 +159,6 @@ function humanSize(bytes) {
 /* Playlist helpers                                                    */
 /* ------------------------------------------------------------------ */
 
-function detectPlaylistUrl(url) {
-  if (!url) return false;
-  try {
-    const u = new URL(url);
-    return u.searchParams.has("list") || u.pathname.includes("/playlist");
-  } catch (e) {
-    return false;
-  }
-}
-
 function switchToTab(tabName) {
   els.tabs.forEach((b) => {
     const match = b.dataset.tab === tabName;
@@ -438,6 +428,8 @@ chrome.runtime.onMessage.addListener((msg) => {
       } else {
         renderPlaylistInfo(msg.data);
         renderPlaylistEntries(msg.data.entries || []);
+        // yt-dlp confirmed this URL is a playlist — show the playlist view.
+        switchToTab("playlist");
       }
       break;
 
@@ -607,31 +599,16 @@ async function boot() {
     return;
   }
 
-  const isPlaylist = detectPlaylistUrl(currentUrl);
+  const cachedPlaylist = !!(state && state.playlist && state.playlist.url === currentUrl && state.playlist.entries.length > 0);
+  const cachedInfo = !!(state && state.info && state.currentUrl === currentUrl);
 
-  if (isPlaylist) {
-    // Auto-switch to playlist tab
-    switchToTab("playlist");
-    els.playlistNone.classList.add("hidden");
-    els.playlistInfo.classList.remove("hidden");
-    els.playlistTitle.textContent = "Probing playlist…";
-    playlistState.detected = false;
+  if (!cachedInfo) {
+    els.videoTitle.textContent = "Probing current tab with yt-dlp…";
+    send("probe", { url: currentUrl });
+  }
 
-    // If we already restored state above, skip reprobing
-    if (!(state && state.playlist && state.playlist.url === currentUrl && state.playlist.entries.length > 0)) {
-      await send("probe_playlist", { url: currentUrl });
-    }
-
-    // Also probe a single video for the quality dropdowns
-    if (!state || !state.info || state.currentUrl !== currentUrl) {
-      els.videoTitle.textContent = "Probing current tab with yt-dlp…";
-      await send("probe", { url: currentUrl });
-    }
-  } else {
-    if (!state || !state.info || state.currentUrl !== currentUrl) {
-      els.videoTitle.textContent = "Probing current tab with yt-dlp…";
-      await send("probe", { url: currentUrl });
-    }
+  if (!cachedPlaylist) {
+    send("probe_playlist", { url: currentUrl });
   }
 }
 

@@ -476,7 +476,9 @@ def download_video(req):
     fmt = (
         f"bestvideo[height<={height}][ext=mp4]+bestaudio[ext=m4a]/"
         f"bestvideo[height<={height}]+bestaudio/"
-        f"best[height<={height}]"
+        f"bestvideo[height<={height}]/"
+        f"best[height<={height}]/"
+        f"best"
     )
     opts.update({
         "format": fmt,
@@ -492,10 +494,14 @@ def download_video(req):
         with yt_dlp.YoutubeDL(opts) as ydl:
             info = ydl.extract_info(url, download=True)
             filepath = ydl.prepare_filename(info)
-            # merge_output_format may change the extension; re-derive it
             base, _ = os.path.splitext(filepath)
-            mp4_path = base + ".mp4"
-            filepath = mp4_path if os.path.exists(mp4_path) else filepath
+            final = None
+            for ext in ("mp4", "mkv", "webm"):
+                cand = base + "." + ext
+                if os.path.exists(cand):
+                    final = cand
+                    break
+            filepath = final or filepath
         send_message({"id": req_id, "type": "finished", "filepath": filepath})
 
     run_job_in_thread(req_id, work)
