@@ -109,6 +109,7 @@
       <select id="playlistDownloadType" class="retro-select">
         <option value="video">VIDEO (MP4)</option>
         <option value="audio">AUDIO</option>
+        <option value="subtitles">SUBTITLES</option>
       </select>
 
       <!-- Video quality (shown when type=video) -->
@@ -136,6 +137,20 @@
           <option value="128">128 kbps</option>
           <option value="96">96 kbps</option>
           <option value="64">64 kbps</option>
+        </select>
+      </div>
+
+      <!-- Subtitle options (shown when type=subtitles) -->
+      <div id="playlistSubsOpts" class="hidden">
+        <label class="field-label" for="playlistSubLang">LANGUAGE</label>
+        <select id="playlistSubLang" class="retro-select">
+          <option value="">Probe a single video first&hellip;</option>
+        </select>
+        <label class="field-label" for="playlistSubFormat">FORMAT</label>
+        <select id="playlistSubFormat" class="retro-select">
+          <option value="srt">SRT</option>
+          <option value="vtt">VTT</option>
+          <option value="ass">ASS</option>
         </select>
       </div>
 

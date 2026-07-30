@@ -222,19 +222,21 @@ translated on-the-fly into 100+ languages — RetroTube Downloader keeps
 only the video's own original auto-caption track and filters the rest
 out, so the language dropdown stays short and relevant.
 
-**About duplicated subtitle lines:** YouTube's raw automatic captions
-are a "rolling captions" format — each cue intentionally repeats part
-of the previous line, meant to be rendered as a smooth scroll by a
-player that understands it. Naively converting that raw format
-straight to SRT/VTT/ASS (which is what a lot of tools, and earlier
-versions of this one, do) carries the repetition straight into the
-file as visibly duplicated lines. RetroTube Downloader instead
-requests YouTube's own pre-deduplicated `srt` track as the source
-whenever it's available and converts from that, so the output doesn't
-have the duplication. This depends on the site actually offering a
-clean source format; it's confirmed reliable on YouTube, and falls
-back gracefully (with the standard duplication caveat) on sites that
-only expose a rolling-style track.
+**About duplicated and stacked subtitle lines:** YouTube's raw
+automatic captions are a "rolling captions" format — each cue
+intentionally repeats part of the previous line and overlaps the next
+cue's start, meant to be rendered as a smooth scroll by a player that
+understands it. Naively converting that raw format straight to
+SRT/VTT/ASS (which is what a lot of tools, and earlier versions of
+this one, do) carries both the repetition and the overlap straight into
+the file — visibly duplicated lines, and cues that pile up on screen
+one on top of the next instead of clearing. RetroTube Downloader
+instead requests the platform's own pre-deduplicated `srt` track as the
+source whenever one is offered and converts from that, so the output
+cues don't duplicate *or* stack. This depends on the site actually
+offering a clean source format; it's confirmed reliable on YouTube, and
+falls back gracefully (with those standard caveats) on sites that only
+expose a rolling-style track.
 
 **About filenames:** video and audio files are named
 `<title> [id]_<quality>.<ext>` — e.g. `My Video [xyz123]_720p.mp4` or

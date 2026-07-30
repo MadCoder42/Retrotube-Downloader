@@ -73,7 +73,10 @@ function advancePlaylistQueue() {
   state.currentUrl = entry.url;
   startKeepAlive();
 
-  const action = pl.downloadType === "audio" ? "download_audio" : "download_video";
+  const action =
+    pl.downloadType === "audio" ? "download_audio" :
+    pl.downloadType === "subtitles" ? "download_subtitle" :
+    "download_video";
   const payload = {
     action,
     id: jobId,

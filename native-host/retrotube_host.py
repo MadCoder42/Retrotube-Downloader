@@ -352,6 +352,248 @@ def collect_subtitles(info):
 
 
 # --------------------------------------------------------------------
+# Cue overlap cleanup
+# --------------------------------------------------------------------
+
+_SUB_TIME_RE = re.compile(
+    r"(?:(\d{1,2}):)?(\d{1,2}):(\d{1,2})(?:[.,](\d{1,3}))?"
+)
+
+# Matches an SRT/VTT cue timing line, capturing the start and end
+# timestamps. The end group is greedy so the optional cue-settings tail
+# (e.g. WebVTT's " align:start position:..." or "REGION:") is dropped.
+_SUB_TIME_LINE_RE = re.compile(
+    r"\s*(?P<start>" + _SUB_TIME_RE.pattern + r")"
+    r"\s*-->\s*"
+    r"(?P<end>" + _SUB_TIME_RE.pattern + r")"
+)
+
+
+def _ts_to_ms(h, m, s, frac):
+    """Turn an SRT/VTT timestamp regex match into milliseconds."""
+    ms = int(frac) if frac else 0
+    # Pad fractional part: "5" -> 500, "50" -> 500, "500" -> 500.
+    if frac and len(frac) < 3:
+        ms = int(frac.ljust(3, "0"))
+    total = (int(h) * 3600 if h else 0) + int(m) * 60 + int(s)
+    return total * 1000 + ms
+
+
+def _ms_to_srt_ts(ms):
+    if ms < 0:
+        ms = 0
+    h, ms = divmod(ms, 3600000)
+    m, ms = divmod(ms, 60000)
+    s, ms = divmod(ms, 1000)
+    return f"{h:02d}:{m:02d}:{s:02d},{ms:03d}"
+
+
+def _ms_to_vtt_ts(ms):
+    if ms < 0:
+        ms = 0
+    h, ms = divmod(ms, 3600000)
+    m, ms = divmod(ms, 60000)
+    s, ms = divmod(ms, 1000)
+    return f"{h:02d}:{m:02d}:{s:02d}.{ms:03d}"
+
+
+def _ms_to_ass_ts(ms):
+    """ASS centisecond timing (e.g. 0:01:23.45)."""
+    if ms < 0:
+        ms = 0
+    h, ms = divmod(ms, 3600000)
+    m, ms = divmod(ms, 60000)
+    s, ms = divmod(ms, 1000)
+    cs = ms // 10
+    return f"{h:d}:{m:02d}:{s:02d}.{cs:02d}"
+
+
+def _clamp_srt(path):
+    """Parse an SRT file, clamp each cue's end to before the next cue's
+    start, and rewrite it in place."""
+    with open(path, "r", encoding="utf-8-sig") as f:
+        raw = f.read()
+    blocks = re.split(r"\r?\n\r?\n", raw.strip())
+    cues = []          # (index_str, start_ms, end_ms, text_lines)
+    for block in blocks:
+        lines = block.splitlines()
+        if len(lines) < 3:
+            continue
+        # First line may be an index or (rarely) the time line itself.
+        time_line_idx = 0
+        if "-->" not in lines[0]:
+            time_line_idx = 1
+        if time_line_idx >= len(lines) or "-->" not in lines[time_line_idx]:
+            continue
+        m = _SUB_TIME_LINE_RE.search(lines[time_line_idx])
+        if not m:
+            continue
+        sm = _SUB_TIME_RE.fullmatch(m.group("start").strip())
+        em = _SUB_TIME_RE.fullmatch(m.group("end").strip())
+        if not sm or not em:
+            continue
+        start = _ts_to_ms(*sm.groups())
+        end = _ts_to_ms(*em.groups())
+        text = lines[time_line_idx + 1:]
+        idx_str = lines[0] if time_line_idx == 1 else str(len(cues) + 1)
+        cues.append((idx_str, start, end, text))
+
+    # Apply the clamp: a cue may not run past the next cue's start.
+    GAP_MS = 1
+    for i in range(len(cues)):
+        if i + 1 < len(cues):
+            next_start = cues[i + 1][1]
+            if cues[i][2] > next_start - GAP_MS:
+                cues[i] = (
+                    cues[i][0], cues[i][1],
+                    max(cues[i][1] + GAP_MS, next_start - GAP_MS),
+                    cues[i][3],
+                )
+
+    out = []
+    for idx_str, start, end, text in cues:
+        out.append(idx_str)
+        out.append(f"{_ms_to_srt_ts(start)} --> {_ms_to_srt_ts(end)}")
+        out.extend(text)
+        out.append("")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("\n".join(out) + "\n")
+
+
+def _clamp_vtt(path):
+    """Parse a WebVTT file, clamp each cue's end to before the next cue's
+    start, rewrite in place. Preserves the header and any NOTE/style
+    blocks by only rewriting cue timing, not the header region."""
+    with open(path, "r", encoding="utf-8-sig") as f:
+        raw = f.read()
+    blocks = re.split(r"\r?\n\r?\n", raw)
+    cues = []          # list of [header_lines, start, end, text_lines] dicts
+    # First block is the WEBVTT header.
+    for i, block in enumerate(blocks):
+        lines = block.splitlines()
+        if i == 0:
+            continue
+        if not any("-->" in ln for ln in lines):
+            continue
+        time_line_idx = next(
+            (j for j, ln in enumerate(lines) if "-->" in ln), None
+        )
+        if time_line_idx is None:
+            continue
+        m = _SUB_TIME_LINE_RE.search(lines[time_line_idx])
+        if not m:
+            continue
+        sm = _SUB_TIME_RE.fullmatch(m.group("start").strip())
+        em = _SUB_TIME_RE.fullmatch(m.group("end").strip())
+        if not sm or not em:
+            continue
+        start = _ts_to_ms(*sm.groups())
+        end = _ts_to_ms(*em.groups())
+        text = lines[time_line_idx + 1:]
+        cues.append((time_line_idx, start, end, lines, text))
+
+    GAP_MS = 1
+    for i in range(len(cues)):
+        if i + 1 < len(cues):
+            next_start = cues[i + 1][1]
+            if cues[i][2] > next_start - GAP_MS:
+                cues[i] = (
+                    cues[i][0], cues[i][1],
+                    max(cues[i][1] + GAP_MS, next_start - GAP_MS),
+                    cues[i][3], cues[i][4],
+                )
+
+    # Rebuild: keep header block verbatim, then rewrite cue timing.
+    out_blocks = [blocks[0]]
+    for time_line_idx, start, end, lines, text in cues:
+        new_block = list(lines)
+        new_block[time_line_idx] = (
+            f"{_ms_to_vtt_ts(start)} --> {_ms_to_vtt_ts(end)}"
+        )
+        new_block[time_line_idx + 1:] = text
+        out_blocks.append("\n".join(new_block))
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("\n\n".join(out_blocks) + "\n")
+
+
+def _clamp_ass(path):
+    """Clamp each ASS Dialogue event's end time to before the next event's
+    start. ASS timing lives in the Start/End fields of each Dialogue
+    line, in H:MM:SS.cc format."""
+    with open(path, "r", encoding="utf-8-sig") as f:
+        lines = f.read().splitlines()
+    # Find the [Events] section and the Format line so we know which
+    # comma-separated field index holds Start and End.
+    events_idx = None
+    format_idx = None
+    start_field = end_field = None
+    dialogue_lines = []   # (line_index, start_ms, end_ms)
+    for i, ln in enumerate(lines):
+        if ln.strip().lower().startswith("[events"):
+            events_idx = i
+        elif ln.startswith("Format:") and events_idx is not None:
+            fields = [f.strip() for f in ln[len("Format:"):].split(",")]
+            if "Start" in fields and "End" in fields:
+                start_field = fields.index("Start")
+                end_field = fields.index("End")
+                format_idx = i
+        elif (events_idx is not None and format_idx is not None
+              and ln.startswith("Dialogue:")):
+            parts = ln[len("Dialogue:"):].split(",")
+            if len(parts) > max(start_field, end_field):
+                sm = _SUB_TIME_RE.fullmatch(parts[start_field].strip())
+                em = _SUB_TIME_RE.fullmatch(parts[end_field].strip())
+                if sm and em:
+                    start = _ts_to_ms(*sm.groups())
+                    end = _ts_to_ms(*em.groups())
+                    dialogue_lines.append((i, start, end))
+
+    if not dialogue_lines or start_field is None:
+        return  # not an ASS file we understand; leave untouched
+
+    # ASS events are usually already in order; sort just in case.
+    GAP_MS = 10  # ASS centisecond resolution (~10ms) needs a real gap
+    dialogue_lines.sort(key=lambda t: t[1])
+    clamped = {}  # line_index -> new_end_ms
+    for i, (line_idx, start, end) in enumerate(dialogue_lines):
+        if i + 1 < len(dialogue_lines):
+            next_start = dialogue_lines[i + 1][1]
+            if end > next_start - GAP_MS:
+                end = max(start + GAP_MS, next_start - GAP_MS)
+                clamped[line_idx] = end
+
+    for line_idx, new_end in clamped.items():
+        ln = lines[line_idx]
+        parts = ln[len("Dialogue:"):].split(",")
+        parts[end_field] = " " + _ms_to_ass_ts(new_end)
+        lines[line_idx] = "Dialogue:" + ",".join(parts)
+
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+
+
+def clamp_subtitle_overlaps(path):
+    """No-op if the file is missing or an unknown format; otherwise makes
+    cue end times non-overlapping in place. Returns True if rewritten."""
+    if not path or not os.path.exists(path):
+        return False
+    ext = path.rsplit(".", 1)[-1].lower() if "." in path else ""
+    try:
+        if ext == "srt":
+            _clamp_srt(path)
+        elif ext == "vtt":
+            _clamp_vtt(path)
+        elif ext == "ass":
+            _clamp_ass(path)
+        else:
+            return False
+        return True
+    except Exception as e:
+        send_log(f"Subtitle overlap cleanup skipped for {path}: {e}")
+        return False
+
+
+# --------------------------------------------------------------------
 # Actions
 # --------------------------------------------------------------------
 
@@ -554,9 +796,13 @@ def download_audio(req):
 def download_subtitle(req):
     req_id = req.get("id")
     url = req.get("url")
-    lang = req.get("lang", "en")
-    sub_format = req.get("sub_format", "srt")
-    auto = bool(req.get("auto"))
+    lang = req.get("lang") or req.get("sub_lang") or "en"
+    sub_format = req.get("sub_format") or "srt"
+    auto = req.get("auto")
+    if auto is None:
+        auto = req.get("sub_auto", False)
+    auto = bool(auto)
+
     if not url:
         send_error(req_id, "download_subtitle requires a 'url'.")
         return
@@ -575,8 +821,7 @@ def download_subtitle(req):
         "writesubtitles": not auto,
         "writeautomaticsub": auto,
         "subtitleslangs": [lang],
-        "subtitlesformat": "srt/ttml/vtt/best",
-        "keepvideo": True,
+        "subtitlesformat": "srt/vtt/ttml/best",
         "postprocessors": [{
             "key": "FFmpegSubtitlesConvertor",
             "format": sub_format,
@@ -593,6 +838,18 @@ def download_subtitle(req):
             info = ydl.extract_info(url, download=True)
             base, _ = os.path.splitext(ydl.prepare_filename(info))
             filepath = f"{base}.{lang}.{sub_format}"
+            if os.path.exists(filepath):
+                pass
+            elif os.path.exists(f"{base}.{lang}.srt"):
+                filepath = f"{base}.{lang}.srt"
+            elif os.path.exists(f"{base}.{lang}.vtt"):
+                filepath = f"{base}.{lang}.vtt"
+            elif os.path.exists(f"{base}.{lang}.ass"):
+                filepath = f"{base}.{lang}.ass"
+            elif os.path.exists(f"{base}.{lang}.ttml"):
+                filepath = f"{base}.{lang}.ttml"
+
+        clamp_subtitle_overlaps(filepath)
         send_message({"id": req_id, "type": "finished", "filepath": filepath})
 
     run_job_in_thread(req_id, work)

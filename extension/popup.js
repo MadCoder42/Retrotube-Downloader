@@ -50,6 +50,9 @@ const els = {
   playlistAudioQuality: $("#playlistAudioQuality"),
   playlistVideoOpts: $("#playlistVideoOpts"),
   playlistAudioOpts: $("#playlistAudioOpts"),
+  playlistSubsOpts: $("#playlistSubsOpts"),
+  playlistSubLang: $("#playlistSubLang"),
+  playlistSubFormat: $("#playlistSubFormat"),
   downloadPlaylistBtn: $("#downloadPlaylistBtn"),
   stopPlaylistBtn: $("#stopPlaylistBtn"),
   playlistProgressLabel: $("#playlistProgressLabel"),
@@ -340,6 +343,26 @@ function renderInfo(info) {
     els.downloadSubBtn.disabled = false;
   }
 
+  // playlist subtitle languages (mirrors the single-video probe;
+  // entries themselves are flat-probed and carry no per-item sub list, so
+  // we reuse the language list from the current tab's single video)
+  els.playlistSubLang.innerHTML = "";
+  if (subs.length === 0) {
+    const opt = document.createElement("option");
+    opt.value = "";
+    opt.textContent = "No subtitles available";
+    els.playlistSubLang.appendChild(opt);
+  } else {
+    for (const s of subs) {
+      const opt = document.createElement("option");
+      // Carry both the bare code and auto flag so the background can
+      // resolve "auto if no manual" against each entry.
+      opt.value = JSON.stringify({ lang: s.lang, auto: s.auto });
+      opt.textContent = `${s.name}${s.auto ? " (auto)" : ""}`;
+      els.playlistSubLang.appendChild(opt);
+    }
+  }
+
   els.downloadAudioBtn.disabled = false;
 }
 
@@ -518,10 +541,26 @@ els.downloadPlaylistBtn.addEventListener("click", () => {
       return;
     }
     downloadOpts = { height, height_label: label };
-  } else {
+  } else if (downloadType === "audio") {
     downloadOpts = {
       format: els.playlistAudioFormat.value,
       quality: els.playlistAudioQuality.value,
+    };
+  } else if (downloadType === "subtitles") {
+    // A playlist probe is flat (no per-entry subtitle list), so the
+    // language list comes from the single-video probe of the current
+    // tab. The selected option carries its own manual/auto flag, which
+    // we forward to the background host for each entry in the queue.
+    let parsedSub = { lang: "en", auto: false };
+    try { parsedSub = JSON.parse(els.playlistSubLang.value); } catch (e) {}
+    if (!parsedSub.lang) {
+      appendLog("ERROR: Select a subtitle language before downloading");
+      return;
+    }
+    downloadOpts = {
+      sub_lang: parsedSub.lang,
+      sub_format: els.playlistSubFormat.value,
+      sub_auto: !!parsedSub.auto,
     };
   }
 
@@ -541,11 +580,12 @@ els.downloadPlaylistBtn.addEventListener("click", () => {
   });
 });
 
-// Toggle video/audio options in playlist panel
+// Toggle video/audio/subtitle options in playlist panel
 els.playlistDownloadType.addEventListener("change", () => {
-  const isAudio = els.playlistDownloadType.value === "audio";
-  els.playlistVideoOpts.classList.toggle("hidden", isAudio);
-  els.playlistAudioOpts.classList.toggle("hidden", !isAudio);
+  const val = els.playlistDownloadType.value;
+  els.playlistVideoOpts.classList.toggle("hidden", val !== "video");
+  els.playlistAudioOpts.classList.toggle("hidden", val !== "audio");
+  els.playlistSubsOpts.classList.toggle("hidden", val !== "subtitles");
 });
 
 els.helpBtn.addEventListener("click", () => {
