@@ -78,6 +78,17 @@ OUTTMPL = str(DOWNLOAD_DIR / "%(title).150B [%(id)s].%(ext)s")
 
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
 
+# Audio containers that can carry an embedded cover image. WAV (and raw
+# AAC/ADTS) have no standard attached-picture mechanism, and yt-dlp's
+# EmbedThumbnail post-processor *raises* on them, which would fail the
+# whole download -- so those formats are deliberately skipped.
+COVER_ART_FORMATS = {"mp3", "m4a", "opus", "ogg", "flac"}
+# yt-dlp writes cover art into these via the `mutagen` library rather
+# than ffmpeg, so they need it installed (see requirements.txt).
+COVER_ART_NEEDS_MUTAGEN = {"opus", "ogg", "flac"}
+# Image files yt-dlp may leave next to a download (--write-thumbnail).
+THUMBNAIL_EXTS = (".jpg", ".jpeg", ".png", ".webp")
+
 LANG_NAMES = {
     "en": "English", "es": "Spanish", "fr": "French", "de": "German",
     "it": "Italian", "pt": "Portuguese", "ru": "Russian", "ja": "Japanese",
@@ -154,7 +165,12 @@ def cleanup_job_files(job):
     """Best-effort removal of any partially-downloaded file(s) left
     behind by a cancelled job, including yt-dlp's .part/.ytdl sidecars."""
     for path in job.get("tmp_files", ()):
-        for candidate in (path, f"{path}.part", f"{path}.ytdl"):
+        # Cover art is written next to the media file *before* the
+        # transfer starts (same name, image extension), so a cancel
+        # mid-download would otherwise leave an orphaned .jpg/.webp.
+        stem = os.path.splitext(path[:-5] if path.endswith(".part") else path)[0]
+        sidecars = [stem + ext for ext in THUMBNAIL_EXTS]
+        for candidate in (path, f"{path}.part", f"{path}.ytdl", *sidecars):
             try:
                 if candidate and os.path.exists(candidate):
                     os.remove(candidate)
@@ -283,6 +299,53 @@ def require_ytdlp(req_id):
         )
         return False
     return True
+
+
+def mutagen_available():
+    try:
+        import mutagen  # noqa: F401
+        return True
+    except ImportError:
+        return False
+
+
+def build_audio_postprocessors(audio_format, preferred_quality):
+    """Returns (postprocessors, write_thumbnail, notice).
+
+    Cover art needs three cooperating pieces, and missing any one of
+    them silently produces a file with no artwork:
+      1. writethumbnail=True so yt-dlp actually downloads the image
+         (SoundCloud, Bandcamp, YouTube Music... all expose it as the
+         info dict's thumbnail, but yt-dlp only fetches it on request);
+      2. FFmpegThumbnailsConvertor -> JPG, because many sites serve
+         WebP/PNG which players and taggers handle poorly;
+      3. EmbedThumbnail, which must run *after* FFmpegExtractAudio so
+         the picture is attached to the final audio file, not the
+         intermediate download.
+    `notice` is a human-readable reason when art had to be skipped.
+    """
+    pps = [{
+        "key": "FFmpegExtractAudio",
+        "preferredcodec": audio_format,
+        "preferredquality": preferred_quality,
+    }]
+
+    if audio_format not in COVER_ART_FORMATS:
+        return pps, False, (
+            f"Cover art skipped: {audio_format.upper()} can't hold "
+            "embedded artwork. Use MP3, M4A or OPUS to keep it."
+        )
+    if audio_format in COVER_ART_NEEDS_MUTAGEN and not mutagen_available():
+        return pps, False, (
+            f"Cover art skipped: embedding it in {audio_format.upper()} "
+            "needs the 'mutagen' package. Run: pip install mutagen"
+        )
+
+    pps += [
+        {"key": "FFmpegThumbnailsConvertor", "format": "jpg", "when": "before_dl"},
+        {"key": "EmbedThumbnail", "already_have_thumbnail": False},
+    ]
+    return pps, True, None
 
 
 def run_job_in_thread(req_id, target):
@@ -770,14 +833,16 @@ def download_audio(req):
 
     preferred_quality = "0" if quality == "best" else str(quality)
     quality_label = "best" if quality == "best" else f"{quality}k"
+    postprocessors, write_thumbnail, notice = build_audio_postprocessors(
+        audio_format, preferred_quality
+    )
+    if notice:
+        send_log(notice)
     opts.update({
         "format": "bestaudio/best",
         "outtmpl": str(DOWNLOAD_DIR / f"%(title).150B [%(id)s]_{quality_label}.%(ext)s"),
-        "postprocessors": [{
-            "key": "FFmpegExtractAudio",
-            "preferredcodec": audio_format,
-            "preferredquality": preferred_quality,
-        }],
+        "writethumbnail": write_thumbnail,
+        "postprocessors": postprocessors,
         "progress_hooks": [make_progress_hook(req_id, "audio", job)],
         "postprocessor_hooks": [make_postprocessor_hook(req_id, job)],
     })

@@ -15,3 +15,6 @@
 # is intentionally left unpinned — run `pip install -U -r requirements.txt`
 # occasionally to stay current.
 yt-dlp>=2024.12.6
+
+# Needed to embed cover art in OPUS/OGG/FLAC files (MP3 and M4A use ffmpeg).
+mutagen>=1.47
