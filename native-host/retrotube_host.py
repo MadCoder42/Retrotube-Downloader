@@ -277,8 +277,9 @@ def require_ytdlp(req_id):
     if yt_dlp is None:
         send_error(
             req_id,
-            "yt-dlp is not installed in this Python environment. "
-            "Run: pip install -r requirements.txt",
+            f"yt-dlp is not installed for the interpreter in use ({sys.executable}). "
+            f"Run: {sys.executable} -m pip install -r requirements.txt  "
+            "(or re-run install.py with --python pointing at the venv that has it)",
         )
         return False
     return True
@@ -896,6 +897,8 @@ ACTIONS = {
 
 def main():
     send_log(f"RetroTube bridge started. Downloads go to: {DOWNLOAD_DIR}")
+    ytdlp_ver = getattr(getattr(yt_dlp, "version", None), "__version__", "unknown") if yt_dlp else "NOT INSTALLED"
+    send_log(f"Python: {sys.executable} | yt-dlp: {ytdlp_ver}")
     while True:
         try:
             req = read_message()

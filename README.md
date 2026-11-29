@@ -116,9 +116,9 @@ pip install -r requirements.txt --break-system-packages   # or use a venv, see n
 > source venv/bin/activate        # Windows: venv\Scripts\activate
 > pip install -r requirements.txt
 > ```
-> If you use a venv, pass its Python interpreter to `install.py` in Step 4
-> with `--python /full/path/to/venv/bin/python`, since the browser won't
-> know to activate the venv for you.
+> If you use a venv, pass it to `install.py` in Step 4 with
+> `--python /full/path/to/venv` (or `/full/path/to/venv/bin/python`),
+> since the browser won't know to activate the venv for you.
 
 ### Step 3 — Load the unpacked extension
 
@@ -151,8 +151,24 @@ every supported Chromium-based browser it finds installed on your system.
 
 If you used a virtual environment in Step 2, add `--python`:
 ```bash
-python3 install.py <EXTENSION_ID> --python /full/path/to/venv/bin/python
+python3 install.py <EXTENSION_ID> --python /full/path/to/venv            # venv directory
+python3 install.py <EXTENSION_ID> --python /full/path/to/venv/bin/python # or the interpreter
 ```
+
+On macOS and Linux this generates a tiny launcher, `native-host/retrotube_host.sh`,
+that runs the bridge with exactly that interpreter, and registers *the
+launcher* with your browser(s). The installer first checks that the
+interpreter runs, is Python 3.9+, and has `yt-dlp`, and warns you (with the
+exact `pip` command) if it doesn't. Re-run `install.py` any time to switch
+interpreters; `install.py --uninstall` removes the launcher too. Don't move
+the `native-host` folder or the venv afterwards without re-running it.
+
+> **Note:** pass the venv's own `bin/python` path, not the resolved target of
+> its symlink — Python only loads the venv's packages when started through the
+> venv path. (Passing the venv directory, as above, handles this for you.)
+
+When the bridge starts, the extension's log panel shows which interpreter
+and yt-dlp version are actually in use.
 
 ### Step 5 — Restart your browser
 
@@ -295,11 +311,11 @@ what actually spawns the bridge process):
 - Re-run `install.py` — it prints exactly which files/registry keys it
   wrote, so you can confirm they exist.
 
-**"yt-dlp is not installed in this Python environment"**
-- You ran `install.py` with a different Python interpreter than the one
-  where you ran `pip install -r requirements.txt`. Re-run
-  `pip install -r requirements.txt` using the same interpreter you pass to
-  `install.py --python ...`.
+**"yt-dlp is not installed for the interpreter in use (...)"**
+- The message names the interpreter the browser is really using. Either
+  install yt-dlp into it (`<that python> -m pip install -r requirements.txt`),
+  or re-run `install.py --python /path/to/venv` to point the bridge at the
+  environment that already has it.
 
 **"ffmpeg was not found"**
 - Install ffmpeg (see [Prerequisites](#prerequisites)) and make sure
