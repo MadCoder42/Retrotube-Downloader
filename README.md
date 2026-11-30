@@ -204,7 +204,14 @@ in the popup header:
      stream, since a transcoded-into-MP4 file would be heavier and lower
      quality than just keeping the source container.
    - **AUDIO** — choose a container (MP3 / M4A / Opus / WAV) and a bitrate,
-     click **Download Audio**.
+     click **Download Audio**. MP3/M4A/Opus files get the track's cover
+     art embedded (WAV can't hold it). Bitrate notes: *Best available*
+     means variable-bitrate quality (MP3 V0, typically ~220–260 kbps), not
+     a fixed rate — pick **320 kbps** for constant 320. A bitrate only
+     applies when the audio is re-encoded: it can't exceed what the site
+     serves, and if the source already matches the chosen container it is
+     saved as-is. Opus tops out at 256 kbps. The log tells you when either
+     case applies.
    - **SUBS** — choose a language (manually-authored captions are listed
      separately from auto-generated ones) and a format (SRT / VTT / ASS),
      click **Download Subtitles**.

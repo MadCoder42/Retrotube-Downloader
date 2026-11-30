@@ -88,6 +88,10 @@ COVER_ART_FORMATS = {"mp3", "m4a", "opus", "ogg", "flac"}
 COVER_ART_NEEDS_MUTAGEN = {"opus", "ogg", "flac"}
 # Image files yt-dlp may leave next to a download (--write-thumbnail).
 THUMBNAIL_EXTS = (".jpg", ".jpeg", ".png", ".webp")
+# libopus refuses bitrates above 256 kbps *per channel*, so a mono
+# source asked for 320 kbps would abort the whole job. Opus is
+# transparent far below this anyway, so higher requests are capped.
+OPUS_MAX_KBPS = 256
 
 LANG_NAMES = {
     "en": "English", "es": "Spanish", "fr": "French", "de": "German",
@@ -346,6 +350,52 @@ def build_audio_postprocessors(audio_format, preferred_quality):
         {"key": "EmbedThumbnail", "already_have_thumbnail": False},
     ]
     return pps, True, None
+
+
+# yt-dlp stream-copies (no re-encode) when the source codec already
+# matches the requested container, and in that case the quality setting
+# has no effect. Maps our output format -> the codec family it implies.
+_TARGET_CODEC_FAMILY = {"mp3": "mp3", "m4a": "aac", "opus": "opus"}
+
+
+def _codec_family(codec):
+    c = (codec or "").lower()
+    if c.startswith(("mp4a", "aac")):
+        return "aac"
+    return "mp3" if c.startswith("mp3") else c.split(".")[0]
+
+
+def audio_quality_note(info, audio_format, quality):
+    """Explains a bitrate result the user might not expect, or None.
+
+    A bitrate can only be *chosen* when yt-dlp re-encodes, and a
+    re-encode can never be better than its source, so asking for
+    320 kbps from a 128 kbps source just makes a bigger file.
+    """
+    if audio_format == "wav" or quality == "best":
+        return None
+    try:
+        target = int(quality)
+    except (TypeError, ValueError):
+        return None
+    chosen = (info.get("requested_downloads") or [info])[0]
+    src_abr = chosen.get("abr") or info.get("abr")
+    if not src_abr:
+        return None
+    src_abr = round(src_abr)
+    family = _codec_family(chosen.get("acodec") or info.get("acodec"))
+    if family == _TARGET_CODEC_FAMILY.get(audio_format):
+        return (
+            f"Source audio is already {src_abr} kbps {audio_format.upper()}, "
+            f"so it was saved as-is (no re-encode); the {target} kbps "
+            "setting only applies when converting."
+        )
+    if target > src_abr * 1.05:
+        return (
+            f"Note: the source audio is only ~{src_abr} kbps. The {target} kbps "
+            "file is a re-encode and can't sound better than the source."
+        )
+    return None
 
 
 def run_job_in_thread(req_id, target):
@@ -833,6 +883,13 @@ def download_audio(req):
 
     preferred_quality = "0" if quality == "best" else str(quality)
     quality_label = "best" if quality == "best" else f"{quality}k"
+    if audio_format == "opus" and preferred_quality.isdigit() and int(preferred_quality) > OPUS_MAX_KBPS:
+        send_log(
+            f"Opus is capped at {OPUS_MAX_KBPS} kbps: higher rates fail on mono "
+            "sources and add nothing audible."
+        )
+        quality = preferred_quality = str(OPUS_MAX_KBPS)
+        quality_label = f"{OPUS_MAX_KBPS}k"
     postprocessors, write_thumbnail, notice = build_audio_postprocessors(
         audio_format, preferred_quality
     )
@@ -854,6 +911,9 @@ def download_audio(req):
             info = ydl.extract_info(url, download=True)
             base, _ = os.path.splitext(ydl.prepare_filename(info))
             filepath = f"{base}.{audio_format}"
+            note = audio_quality_note(info, audio_format, quality)
+            if note:
+                send_log(note)
         send_message({"id": req_id, "type": "finished", "filepath": filepath})
 
     run_job_in_thread(req_id, work)
