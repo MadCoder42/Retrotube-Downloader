@@ -297,7 +297,7 @@ retrotube-downloader/
 
 ## Configuration
 
-The bridge script reads two optional environment variables (set them in
+The bridge script reads optional environment variables (set them in
 your OS's environment before the browser launches, since the browser is
 what actually spawns the bridge process):
 
@@ -305,6 +305,7 @@ what actually spawns the bridge process):
 |---|---|---|
 | `RETROTUBE_DOWNLOAD_DIR` | Where finished files are saved | `~/Downloads/RetroTubeDownloader` |
 | `RETROTUBE_FFMPEG_PATH` | Full path to the `ffmpeg` executable, if it's not on your PATH | auto-detected via PATH |
+| `RETROTUBE_CONCURRENT_FRAGMENTS` | Parallel fragments for HLS/DASH downloads (`1`–`32`) | `8` |
 
 ---
 

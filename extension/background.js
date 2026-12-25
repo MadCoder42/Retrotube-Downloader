@@ -168,8 +168,33 @@ function pushLog(line) {
   persistState();
 }
 
+const PROGRESS_PERSIST_MS = 1000;
+let lastProgressPersistAt = 0;
+let progressPersistTimer = null;
+
 function persistState() {
+  if (progressPersistTimer) {
+    clearTimeout(progressPersistTimer);
+    progressPersistTimer = null;
+  }
+  lastProgressPersistAt = Date.now();
   chrome.storage.session.set({ retrotubeState: state }).catch(() => {});
+}
+
+// Throttle chrome.storage.session writes during high-frequency download
+// progress ticks so serializing the full state (log + playlist entries)
+// doesn't saturate the service worker event loop or back up the native
+// messaging stdout pipe.
+function persistProgressState() {
+  const elapsed = Date.now() - lastProgressPersistAt;
+  if (elapsed >= PROGRESS_PERSIST_MS) {
+    persistState();
+  } else if (!progressPersistTimer) {
+    progressPersistTimer = setTimeout(() => {
+      progressPersistTimer = null;
+      persistState();
+    }, PROGRESS_PERSIST_MS - elapsed);
+  }
 }
 
 async function restoreState() {
@@ -247,6 +272,10 @@ function handleNativeMessage(msg) {
   } else if (type === "progress") {
     state.progress = msg;
     broadcast("progress", msg);
+    if (msg.status === "downloading") {
+      persistProgressState();
+      return;
+    }
   } else if (type === "finished") {
     state.progress = null;
     state.result = msg;

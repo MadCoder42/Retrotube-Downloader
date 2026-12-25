@@ -49,6 +49,7 @@ import shutil
 import struct
 import sys
 import threading
+import time
 import traceback
 from pathlib import Path
 
@@ -75,6 +76,32 @@ DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
 # Output filename template. ".150B" caps the title at 150 bytes so we
 # don't blow past filesystem filename limits on long video titles.
 OUTTMPL = str(DOWNLOAD_DIR / "%(title).150B [%(id)s].%(ext)s")
+
+
+def _parse_concurrent_fragments():
+    raw = os.environ.get("RETROTUBE_CONCURRENT_FRAGMENTS", "8")
+    try:
+        return max(1, min(32, int(raw)))
+    except (TypeError, ValueError):
+        return 8
+
+
+# Parallel fragment downloads for HLS (.m3u8) and DASH (.mpd) streams.
+# yt-dlp defaults to 1 (sequential), which stalls on fragmented sites
+# due to per-segment latency and disk overhead. 8 fits cleanly within
+# urllib3's default per-host connection pool (10) so TLS sockets are reused.
+CONCURRENT_FRAGMENTS = _parse_concurrent_fragments()
+
+# Minimum interval between "downloading" progress frames sent over the
+# Native Messaging stdout pipe. Emitting on every yt-dlp read() floods
+# Chrome's small pipe buffer and background.js storage writes, blocking
+# the download thread and causing yt-dlp's adaptive block_size to shrink
+# into a KB/s death spiral.
+PROGRESS_INTERVAL_SEC = 0.2
+
+# Initial read buffer size in bytes. yt-dlp defaults to 1024 (1 KB),
+# which resets at the start of every HLS/DASH fragment.
+DOWNLOAD_BUFFER_SIZE = 65536
 
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
 
@@ -167,14 +194,37 @@ def get_job(req_id):
 
 def cleanup_job_files(job):
     """Best-effort removal of any partially-downloaded file(s) left
-    behind by a cancelled job, including yt-dlp's .part/.ytdl sidecars."""
-    for path in job.get("tmp_files", ()):
+    behind by a cancelled job, including yt-dlp's .part/.ytdl sidecars
+    and concurrent HLS/DASH -Frag* temporary files."""
+    for path in list(job.get("tmp_files", ())):
         # Cover art is written next to the media file *before* the
         # transfer starts (same name, image extension), so a cancel
         # mid-download would otherwise leave an orphaned .jpg/.webp.
-        stem = os.path.splitext(path[:-5] if path.endswith(".part") else path)[0]
+        base_no_part = path[:-5] if path.endswith(".part") else path
+        stem = os.path.splitext(base_no_part)[0]
         sidecars = [stem + ext for ext in THUMBNAIL_EXTS]
-        for candidate in (path, f"{path}.part", f"{path}.ytdl", *sidecars):
+        candidates = [
+            path,
+            f"{path}.part",
+            f"{path}.ytdl",
+            f"{base_no_part}.ytdl",
+            *sidecars,
+        ]
+        # Clean up any leftover fragment files (e.g. "<file>.part-Frag12")
+        # created by FragmentFD / concurrent_fragment_downloads.
+        try:
+            parent = Path(path).parent
+            frag_prefixes = (
+                f"{Path(path).name}-Frag",
+                f"{Path(base_no_part).name}.part-Frag",
+            )
+            if parent.is_dir():
+                for entry in parent.iterdir():
+                    if entry.name.startswith(frag_prefixes):
+                        candidates.append(str(entry))
+        except OSError:
+            pass
+        for candidate in candidates:
             try:
                 if candidate and os.path.exists(candidate):
                     os.remove(candidate)
@@ -203,6 +253,22 @@ def lang_display_name(code):
     return LANG_NAMES.get(base, code)
 
 
+def _js_runtime_opts():
+    """Enable every JS runtime supported by the installed yt-dlp (deno,
+    node, bun, quickjs) rather than only deno, plus the hash-verified
+    GitHub EJS fallback when yt-dlp-ejs isn't installed locally. Without
+    an active JS runtime, sites like YouTube cannot solve the `n`
+    anti-throttling challenge and cap transfers to ~50-80 KB/s."""
+    opts = {}
+    try:
+        from yt_dlp.YoutubeDL import supported_js_runtimes
+        opts["js_runtimes"] = {name: {} for name in supported_js_runtimes.value}
+        opts["remote_components"] = ["ejs:github"]
+    except ImportError:
+        pass
+    return opts
+
+
 def base_opts(job):
     ffmpeg_loc = find_ffmpeg()
     opts = {
@@ -216,12 +282,20 @@ def base_opts(job):
         "noprogress": True,
         "logtostderr": True,
         "outtmpl": OUTTMPL,
+        # Download performance & resilience defaults (yt-dlp's Python API
+        # leaves retries/fragment_retries at 0, concurrent_fragment_downloads
+        # at 1, and buffersize at 1 KB, unlike typical fast CLI usage).
+        "concurrent_fragment_downloads": CONCURRENT_FRAGMENTS,
+        "buffersize": DOWNLOAD_BUFFER_SIZE,
+        "retries": 10,
+        "fragment_retries": 10,
         # Also checked here: this is the earliest hook yt-dlp calls
         # after extraction finishes and before the actual download
         # starts, so a Stop click that lands during the (sometimes
         # slow) extraction phase still takes effect right away instead
         # of waiting for the first progress tick.
         "match_filter": make_cancel_check(job),
+        **_js_runtime_opts(),
     }
     if ffmpeg_loc:
         opts["ffmpeg_location"] = ffmpeg_loc
@@ -237,11 +311,14 @@ def make_cancel_check(job):
 
 
 def make_progress_hook(req_id, stage, job):
+    throttle_lock = threading.Lock()
+    last_sent = [0.0]
+
     def hook(d):
         # Track whatever file yt-dlp is currently writing, so a cancel
         # can clean it up afterwards.
         tmp = d.get("tmpfilename") or d.get("filename")
-        if tmp:
+        if tmp and tmp not in job["tmp_files"]:
             job["tmp_files"].add(tmp)
 
         if job["cancel_event"].is_set():
@@ -249,6 +326,15 @@ def make_progress_hook(req_id, stage, job):
 
         status = d.get("status")
         if status == "downloading":
+            # Throttle stdout frames so yt-dlp's tight read() loop never
+            # stalls on Native Messaging pipe backpressure or drags
+            # HttpFD.best_block_size() down into KB/s speeds.
+            now = time.monotonic()
+            with throttle_lock:
+                if now - last_sent[0] < PROGRESS_INTERVAL_SEC:
+                    return
+                last_sent[0] = now
+
             total = d.get("total_bytes") or d.get("total_bytes_estimate")
             downloaded = d.get("downloaded_bytes") or 0
             percent = (downloaded / total * 100) if total else None
@@ -262,6 +348,8 @@ def make_progress_hook(req_id, stage, job):
                 "eta": d.get("eta"),
             })
         elif status == "finished":
+            with throttle_lock:
+                last_sent[0] = 0.0
             send_message({
                 "id": req_id,
                 "type": "progress",
@@ -272,6 +360,8 @@ def make_progress_hook(req_id, stage, job):
                 "eta": None,
             })
         elif status == "error":
+            with throttle_lock:
+                last_sent[0] = 0.0
             send_message({"id": req_id, "type": "error", "message": "yt-dlp reported a download error"})
     return hook
 
@@ -724,6 +814,7 @@ def probe(req):
         "quiet": True, "no_warnings": True, "noplaylist": True,
         "noprogress": True, "logtostderr": True,
         "skip_download": True,
+        **_js_runtime_opts(),
     }
 
     try:
@@ -770,6 +861,7 @@ def probe_playlist(req):
         "extract_flat": "in_playlist",  # list entries, don't resolve formats
         "noprogress": True, "logtostderr": True,
         "skip_download": True,
+        **_js_runtime_opts(),
     }
 
     try:

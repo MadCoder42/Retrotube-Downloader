@@ -13,8 +13,10 @@
 
 # yt-dlp ships frequent releases to keep up with site changes, so this
 # is intentionally left unpinned — run `pip install -U -r requirements.txt`
-# occasionally to stay current.
-yt-dlp>=2024.12.6
+# occasionally to stay current. The [default] extra installs recommended
+# speed/compatibility helpers including pycryptodomex (fast AES-128 HLS
+# decryption) and yt-dlp-ejs (JS anti-throttling challenge solver).
+yt-dlp[default]>=2024.12.6
 
 # Needed to embed cover art in OPUS/OGG/FLAC files (MP3 and M4A use ffmpeg).
 mutagen>=1.47
