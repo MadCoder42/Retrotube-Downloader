@@ -11,6 +11,7 @@ const $ = (sel) => document.querySelector(sel);
 
 const els = {
   crtFrame: $("#crtFrame"),
+  refreshBtn: $("#refreshBtn"),
   connLed: $("#connLed"),
   themeToggle: $("#themeToggle"),
   thumb: $("#thumb"),
@@ -60,10 +61,79 @@ const els = {
 };
 
 let currentUrl = null;
+let currentCacheKey = null;
 let currentTabId = null;
 let lastInfo = null;
 let jobInFlight = false;
 let currentJobId = null;
+let probingInfo = false;
+let probingPlaylist = false;
+
+const YOUTUBE_HOSTS = new Set([
+  "youtube.com",
+  "www.youtube.com",
+  "m.youtube.com",
+  "music.youtube.com",
+  "youtu.be",
+]);
+
+function normalizeCacheUrl(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== "string") return "";
+  try {
+    const u = new URL(rawUrl);
+    u.hash = "";
+    if (YOUTUBE_HOSTS.has(u.hostname.toLowerCase())) {
+      u.searchParams.delete("t");
+    }
+    return u.toString();
+  } catch (e) {
+    return rawUrl;
+  }
+}
+
+function isProbing() {
+  return probingInfo || probingPlaylist;
+}
+
+function updateRefreshButton() {
+  const isHttp = !!(currentUrl && /^https?:\/\//i.test(currentUrl));
+  const probing = isProbing();
+  const busy = probing || jobInFlight || playlistState.running;
+  els.refreshBtn.disabled = !isHttp || busy;
+  els.refreshBtn.classList.toggle("spinning", probing);
+  if (probing) {
+    els.refreshBtn.title = "Refreshing page info…";
+  } else if (jobInFlight || playlistState.running) {
+    els.refreshBtn.title = "Unavailable while a download is running";
+  } else {
+    els.refreshBtn.title = "Refresh page info";
+  }
+}
+
+function resetProbeDisplay() {
+  lastInfo = null;
+  els.thumb.classList.add("hidden");
+  els.thumb.removeAttribute("src");
+  els.thumbPlaceholder.classList.remove("hidden");
+  els.videoTitle.textContent = "Probing current tab with yt-dlp…";
+  els.videoMeta.textContent = "—";
+
+  els.videoQuality.innerHTML = '<option value="">Probing video…</option>';
+  els.subLang.innerHTML = '<option value="">Probing video…</option>';
+  els.playlistVideoQuality.innerHTML = '<option value="">Probe a single video first…</option>';
+  els.playlistSubLang.innerHTML = '<option value="">Probe a single video first…</option>';
+
+  playlistState.detected = false;
+  playlistState.info = null;
+  playlistState.entries = [];
+  els.playlistInfo.classList.add("hidden");
+  els.playlistEntryList.classList.add("hidden");
+  els.playlistEntryList.innerHTML = "";
+  els.playlistNone.classList.remove("hidden");
+  els.playlistNone.innerHTML = "Probing playlist…";
+
+  setJobInFlight(jobInFlight);
+}
 
 let playlistState = {
   detected: false,
@@ -380,6 +450,7 @@ function setJobInFlight(inFlight) {
   const canPlaylistDownload = playlistState.detected && playlistState.entries.length > 0;
   els.downloadPlaylistBtn.disabled = inFlight || !canPlaylistDownload;
   if (!inFlight) currentJobId = null;
+  updateRefreshButton();
 }
 
 function renderProgress(p) {
@@ -416,11 +487,20 @@ chrome.runtime.onMessage.addListener((msg) => {
   switch (msg.event) {
     case "connection":
       setConnected(!!msg.data.connected);
+      if (!msg.data.connected) {
+        probingInfo = false;
+        probingPlaylist = false;
+        updateRefreshButton();
+      }
       if (msg.data.error) appendLog(`ERROR: ${msg.data.error}`);
       break;
     case "info":
+      if (msg.data._cacheKey && currentCacheKey && msg.data._cacheKey !== currentCacheKey) {
+        break;
+      }
+      probingInfo = false;
       renderInfo(msg.data);
-      setJobInFlight(false);
+      setJobInFlight(jobInFlight);
       break;
     case "progress":
       setJobInFlight(true);
@@ -437,23 +517,51 @@ chrome.runtime.onMessage.addListener((msg) => {
       appendLog(`⏹ ${msg.data.message || "Download cancelled and removed."}`);
       break;
     case "error":
+      if (msg.data._probeKind) {
+        if (!msg.data._cacheKey || msg.data._cacheKey === currentCacheKey) {
+          if (msg.data._probeKind === "info") {
+            probingInfo = false;
+            if (!lastInfo) {
+              els.videoTitle.textContent = "Could not probe this page";
+              els.videoMeta.textContent = "Click refresh (↻) to try again";
+            }
+          } else if (msg.data._probeKind === "playlist") {
+            probingPlaylist = false;
+            if (!playlistState.detected) {
+              els.playlistNone.classList.remove("hidden");
+              els.playlistNone.innerHTML = "Could not probe playlist<br>(click ↻ to retry)";
+            }
+          }
+          updateRefreshButton();
+        }
+        appendLog(`ERROR: ${msg.data.message}`);
+        break;
+      }
       setJobInFlight(false);
       hideProgress();
       appendLog(`ERROR: ${msg.data.message}`);
       break;
 
     case "playlist_info":
+      if (msg.data._cacheKey && currentCacheKey && msg.data._cacheKey !== currentCacheKey) {
+        break;
+      }
+      probingPlaylist = false;
       if (msg.data.is_playlist === false) {
         // URL wasn't a playlist — fall back to normal single-video view
         playlistState.detected = false;
+        els.playlistInfo.classList.add("hidden");
+        els.playlistEntryList.classList.add("hidden");
         els.playlistNone.classList.remove("hidden");
         els.playlistNone.innerHTML = "This URL is not a playlist";
+        els.downloadPlaylistBtn.disabled = true;
       } else {
         renderPlaylistInfo(msg.data);
         renderPlaylistEntries(msg.data.entries || []);
         // yt-dlp confirmed this URL is a playlist — show the playlist view.
         switchToTab("playlist");
       }
+      updateRefreshButton();
       break;
 
     case "playlist_progress":
@@ -574,10 +682,31 @@ els.downloadPlaylistBtn.addEventListener("click", () => {
 
   chrome.runtime.sendMessage({
     cmd: "start_playlist",
+    url: currentUrl,
     downloadType,
     downloadOpts,
     cooldownSeconds,
   });
+});
+
+els.refreshBtn.addEventListener("click", async () => {
+  if (!currentUrl || !/^https?:\/\//i.test(currentUrl)) return;
+  if (isProbing() || jobInFlight || playlistState.running) return;
+
+  probingInfo = true;
+  probingPlaylist = true;
+  resetProbeDisplay();
+  updateRefreshButton();
+
+  const res = await chrome.runtime.sendMessage({
+    cmd: "refresh_page",
+    url: currentUrl,
+  });
+  if (!res || !res.ok) {
+    probingInfo = false;
+    probingPlaylist = false;
+    updateRefreshButton();
+  }
 });
 
 // Toggle video/audio/subtitle options in playlist panel
@@ -601,55 +730,87 @@ async function boot() {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   currentTabId = tab?.id ?? null;
   currentUrl = tab?.url ?? null;
+  currentCacheKey = normalizeCacheUrl(currentUrl);
 
-  const state = await chrome.runtime.sendMessage({ cmd: "get_state" });
+  const state = await chrome.runtime.sendMessage({ cmd: "get_state", url: currentUrl });
+  const cachedPage = state?.cachedPage || null;
+  const probing = state?.probing || { info: false, playlist: false };
+
   if (state) {
     setConnected(!!state.connected);
     if (Array.isArray(state.log)) renderLog(state.log);
 
-    // Restore playlist state if we're on the same playlist URL
-    if (state.playlist && state.playlist.url === currentUrl && state.playlist.entries.length > 0) {
+    // Restore running playlist queue if active on this page
+    const runningOnThisPage = !!(
+      state.playlist &&
+      state.playlist.status === "running" &&
+      normalizeCacheUrl(state.playlist.url) === currentCacheKey &&
+      state.playlist.entries.length > 0
+    );
+    if (runningOnThisPage) {
       renderPlaylistInfo(state.playlist.info);
       renderPlaylistEntries(state.playlist.entries);
-      if (state.playlist.status === "running") {
-        showPlaylistProgress({
-          currentIndex: state.playlist.currentIndex,
-          completedCount: state.playlist.completedCount,
-          totalCount: state.playlist.entries.length,
-          status: "running",
-        });
-        setJobInFlight(true);
-      }
+      showPlaylistProgress({
+        currentIndex: state.playlist.currentIndex,
+        completedCount: state.playlist.completedCount,
+        totalCount: state.playlist.entries.length,
+        status: "running",
+      });
+      setJobInFlight(true);
       switchToTab("playlist");
+    } else if (cachedPage && cachedPage.playlist) {
+      if (cachedPage.playlist.is_playlist) {
+        renderPlaylistInfo(cachedPage.playlist.info);
+        renderPlaylistEntries(cachedPage.playlist.entries || []);
+        switchToTab("playlist");
+      } else {
+        playlistState.detected = false;
+        els.playlistNone.classList.remove("hidden");
+        els.playlistNone.innerHTML = "This URL is not a playlist";
+        els.downloadPlaylistBtn.disabled = true;
+      }
     }
 
-    if (state.info && state.currentUrl === currentUrl) {
-      renderInfo(state.info);
+    if (cachedPage && cachedPage.info) {
+      renderInfo(cachedPage.info);
     }
+
     if (state.currentJobId && state.progress) {
       currentJobId = state.currentJobId;
       setJobInFlight(true);
       renderProgress(state.progress);
+    } else if (state.currentJobId) {
+      currentJobId = state.currentJobId;
+      setJobInFlight(true);
     }
   }
 
   if (!currentUrl || !/^https?:\/\//i.test(currentUrl)) {
     els.videoTitle.textContent = "Open a video page first";
     els.videoMeta.textContent = "This tab has no http(s) URL to probe";
+    updateRefreshButton();
     return;
   }
 
-  const cachedPlaylist = !!(state && state.playlist && state.playlist.url === currentUrl && state.playlist.entries.length > 0);
-  const cachedInfo = !!(state && state.info && state.currentUrl === currentUrl);
+  const hasCachedInfo = !!(cachedPage && cachedPage.info);
+  const hasCachedPlaylist = !!(cachedPage && cachedPage.playlist);
 
-  if (!cachedInfo) {
+  if (!hasCachedInfo) {
+    probingInfo = true;
     els.videoTitle.textContent = "Probing current tab with yt-dlp…";
-    send("probe", { url: currentUrl });
+    if (!probing.info) {
+      send("probe", { url: currentUrl });
+    }
   }
 
-  if (!cachedPlaylist) {
-    send("probe_playlist", { url: currentUrl });
+  if (!hasCachedPlaylist && !(state?.playlist?.status === "running" && normalizeCacheUrl(state.playlist.url) === currentCacheKey)) {
+    probingPlaylist = true;
+    if (!probing.playlist) {
+      send("probe_playlist", { url: currentUrl });
+    }
   }
+
+  updateRefreshButton();
 }
 
 boot();

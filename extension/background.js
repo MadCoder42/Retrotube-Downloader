@@ -133,8 +133,99 @@ function uid() {
   return (crypto.randomUUID && crypto.randomUUID()) || String(Date.now() + Math.random());
 }
 
+const MAX_CACHE_ENTRIES = 30;
+const YOUTUBE_HOSTS = new Set([
+  "youtube.com",
+  "www.youtube.com",
+  "m.youtube.com",
+  "music.youtube.com",
+  "youtu.be",
+]);
+
+function normalizeCacheUrl(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== "string") return "";
+  try {
+    const u = new URL(rawUrl);
+    u.hash = "";
+    if (YOUTUBE_HOSTS.has(u.hostname.toLowerCase())) {
+      u.searchParams.delete("t");
+    }
+    return u.toString();
+  } catch (e) {
+    return rawUrl;
+  }
+}
+
 /** @type {chrome.runtime.Port|null} */
 let nativePort = null;
+
+/**
+ * In-flight probe tracking (in-memory only; cleared if native port drops).
+ * pendingProbes: reqId -> { cacheKey, url, kind: "info" | "playlist" }
+ * inFlightByKey: cacheKey -> { info?: reqId, playlist?: reqId }
+ */
+const pendingProbes = new Map();
+const inFlightByKey = new Map();
+
+function markProbeInFlight(reqId, cacheKey, url, kind) {
+  pendingProbes.set(reqId, { cacheKey, url, kind });
+  let entry = inFlightByKey.get(cacheKey);
+  if (!entry) {
+    entry = {};
+    inFlightByKey.set(cacheKey, entry);
+  }
+  entry[kind] = reqId;
+}
+
+function clearProbeInFlight(reqId) {
+  const meta = pendingProbes.get(reqId);
+  if (!meta) return null;
+  pendingProbes.delete(reqId);
+  const entry = inFlightByKey.get(meta.cacheKey);
+  if (entry && entry[meta.kind] === reqId) {
+    delete entry[meta.kind];
+    if (!entry.info && !entry.playlist) {
+      inFlightByKey.delete(meta.cacheKey);
+    }
+  }
+  return meta;
+}
+
+function clearAllInFlightProbes() {
+  pendingProbes.clear();
+  inFlightByKey.clear();
+}
+
+function getProbingStatus(cacheKey) {
+  const entry = cacheKey ? inFlightByKey.get(cacheKey) : null;
+  return {
+    info: !!(entry && entry.info),
+    playlist: !!(entry && entry.playlist),
+  };
+}
+
+function setPageCacheField(cacheKey, field, value) {
+  if (!cacheKey) return;
+  if (!state.pageCache || typeof state.pageCache !== "object") {
+    state.pageCache = {};
+  }
+  const existing = state.pageCache[cacheKey] || {};
+  state.pageCache[cacheKey] = {
+    ...existing,
+    [field]: value,
+    updatedAt: Date.now(),
+  };
+
+  // LRU eviction when exceeding MAX_CACHE_ENTRIES
+  const keys = Object.keys(state.pageCache);
+  if (keys.length > MAX_CACHE_ENTRIES) {
+    keys.sort((a, b) => (state.pageCache[a]?.updatedAt || 0) - (state.pageCache[b]?.updatedAt || 0));
+    const toDrop = keys.length - MAX_CACHE_ENTRIES;
+    for (let i = 0; i < toDrop; i++) {
+      delete state.pageCache[keys[i]];
+    }
+  }
+}
 
 /** In-memory mirror of chrome.storage.session, kept for quick sync reads. */
 let state = {
@@ -146,6 +237,7 @@ let state = {
   result: null,    // last "finished" payload
   currentJobId: null, // id of the in-flight download_* job, if any (backs Stop/cancel)
   log: [],         // rolling console-style log for the popup's terminal view
+  pageCache: {},   // normalizedUrl -> { info?, playlist?: { is_playlist, info?, entries? }, updatedAt }
 
   // Playlist queue state
   playlist: {
@@ -171,8 +263,14 @@ function pushLog(line) {
 const PROGRESS_PERSIST_MS = 1000;
 let lastProgressPersistAt = 0;
 let progressPersistTimer = null;
+let stateRestored = false;
+let pendingPersistAfterRestore = false;
 
 function persistState() {
+  if (!stateRestored) {
+    pendingPersistAfterRestore = true;
+    return;
+  }
   if (progressPersistTimer) {
     clearTimeout(progressPersistTimer);
     progressPersistTimer = null;
@@ -201,21 +299,36 @@ async function restoreState() {
   try {
     const saved = await chrome.storage.session.get("retrotubeState");
     if (saved && saved.retrotubeState) {
-      // Merge, but guard the nested playlist object so a partial save
-      // (e.g. from an older version without playlist fields) doesn't
-      // clobber the default playlist shape.
+      // Merge, but guard nested objects so a partial save
+      // (e.g. from an older version without playlist/pageCache fields)
+      // doesn't clobber the default shape.
       const restored = saved.retrotubeState;
       if (!restored.playlist) {
         restored.playlist = { ...state.playlist };
       }
-      state = { ...state, ...restored };
+      if (!restored.pageCache || typeof restored.pageCache !== "object") {
+        restored.pageCache = {};
+      }
+      state = {
+        ...state,
+        ...restored,
+        // Keep any pageCache/log entries added while restoreState() was awaiting
+        pageCache: { ...restored.pageCache, ...state.pageCache },
+        log: restored.log && restored.log.length ? [...restored.log, ...state.log].slice(-200) : state.log,
+      };
       if (state.currentJobId || state.playlist.status === "running") startKeepAlive();
     }
   } catch (e) {
     /* storage.session may not be ready yet on very first install */
+  } finally {
+    stateRestored = true;
+    if (pendingPersistAfterRestore) {
+      pendingPersistAfterRestore = false;
+      persistState();
+    }
   }
 }
-restoreState();
+const stateReady = restoreState();
 
 function broadcast(event, data) {
   chrome.runtime.sendMessage({ event, data }).catch(() => {
@@ -252,6 +365,7 @@ function ensureNativePort() {
     const err = chrome.runtime.lastError
       ? chrome.runtime.lastError.message
       : "Bridge disconnected";
+    clearAllInFlightProbes();
     state.connected = false;
     state.lastError = err;
     pushLog(`Bridge disconnected: ${err}`);
@@ -266,9 +380,14 @@ function handleNativeMessage(msg) {
   const type = msg.type;
 
   if (type === "info") {
+    const probeMeta = clearProbeInFlight(msg.id);
+    const cacheKey = probeMeta ? probeMeta.cacheKey : normalizeCacheUrl(state.currentUrl);
+    if (cacheKey) {
+      setPageCacheField(cacheKey, "info", msg);
+    }
     state.info = msg;
     pushLog(`Got video info: "${msg.title || "unknown title"}"`);
-    broadcast("info", msg);
+    broadcast("info", { ...msg, _cacheKey: cacheKey });
   } else if (type === "progress") {
     state.progress = msg;
     broadcast("progress", msg);
@@ -320,31 +439,64 @@ function handleNativeMessage(msg) {
       if (state.currentJobId === msg.id) { state.currentJobId = null; stopKeepAlive(); }
     }
   } else if (type === "error") {
-    state.progress = null;
-    pushLog(`ERROR: ${msg.message}`);
-    broadcast("error", msg);
-
-    if (state.playlist.status === "running" && state.currentJobId === msg.id) {
-      // Error on current playlist item — skip it and continue the queue
-      pushLog(`Skipping playlist item due to error, continuing...`);
-      state.currentJobId = null;
-      persistState();
-      const delayMin = Math.max(0, state.playlist.cooldownSeconds) / 60;
-      chrome.alarms.create(PLAYLIST_COOLDOWN_ALARM, { delayInMinutes: delayMin });
+    const probeMeta = clearProbeInFlight(msg.id);
+    if (probeMeta) {
+      // Probe error — never cache failed probes; notify popup so it stops
+      // showing the loading/spinning state for this probe kind.
+      pushLog(`ERROR: ${msg.message}`);
+      broadcast("error", {
+        ...msg,
+        _probeKind: probeMeta.kind,
+        _cacheKey: probeMeta.cacheKey,
+      });
     } else {
-      if (state.currentJobId === msg.id) { state.currentJobId = null; stopKeepAlive(); }
+      state.progress = null;
+      pushLog(`ERROR: ${msg.message}`);
+      broadcast("error", msg);
+
+      if (state.playlist.status === "running" && state.currentJobId === msg.id) {
+        // Error on current playlist item — skip it and continue the queue
+        pushLog(`Skipping playlist item due to error, continuing...`);
+        state.currentJobId = null;
+        persistState();
+        const delayMin = Math.max(0, state.playlist.cooldownSeconds) / 60;
+        chrome.alarms.create(PLAYLIST_COOLDOWN_ALARM, { delayInMinutes: delayMin });
+      } else {
+        if (state.currentJobId === msg.id) { state.currentJobId = null; stopKeepAlive(); }
+      }
     }
   } else if (type === "playlist_info") {
-    // Playlist probe result — cache in state and forward to popup
-    state.playlist.info = {
-      title: msg.title,
-      uploader: msg.uploader,
-      video_count: msg.entry_count || msg.video_count,
-    };
-    state.playlist.entries = msg.entries || [];
-    state.playlist.url = state.currentUrl;
-    pushLog(`Got playlist info: "${msg.title || "untitled"}" — ${state.playlist.entries.length} videos`);
-    broadcast("playlist_info", msg);
+    // Playlist probe result — cache in pageCache (including negative results)
+    // and forward to popup.
+    const probeMeta = clearProbeInFlight(msg.id);
+    const cacheKey = probeMeta ? probeMeta.cacheKey : normalizeCacheUrl(state.currentUrl);
+    const isPlaylist = msg.is_playlist !== false;
+    if (cacheKey) {
+      if (isPlaylist) {
+        setPageCacheField(cacheKey, "playlist", {
+          is_playlist: true,
+          info: {
+            title: msg.title,
+            uploader: msg.uploader,
+            video_count: msg.entry_count || msg.video_count,
+          },
+          entries: msg.entries || [],
+        });
+      } else {
+        setPageCacheField(cacheKey, "playlist", { is_playlist: false });
+      }
+    }
+    if (isPlaylist && state.playlist.status !== "running") {
+      state.playlist.info = {
+        title: msg.title,
+        uploader: msg.uploader,
+        video_count: msg.entry_count || msg.video_count,
+      };
+      state.playlist.entries = msg.entries || [];
+      state.playlist.url = probeMeta ? probeMeta.url : state.currentUrl;
+      pushLog(`Got playlist info: "${msg.title || "untitled"}" — ${state.playlist.entries.length} videos`);
+    }
+    broadcast("playlist_info", { ...msg, _cacheKey: cacheKey });
   } else if (type === "log") {
     pushLog(msg.message);
   } else {
@@ -365,22 +517,79 @@ function sendToNative(payload) {
   }
 }
 
+function startProbeForUrl(url, reqId, kind, force = false) {
+  const cacheKey = normalizeCacheUrl(url);
+  if (!cacheKey) return false;
+  const existingInFlight = inFlightByKey.get(cacheKey);
+  if (!force && existingInFlight && existingInFlight[kind]) {
+    return true;
+  }
+  const action = kind === "playlist" ? "probe_playlist" : "probe";
+  markProbeInFlight(reqId, cacheKey, url, kind);
+  pushLog(kind === "playlist" ? `Probing playlist: ${url}` : `Probing: ${url}`);
+  const ok = sendToNative({ action, id: reqId, url });
+  if (!ok) {
+    clearProbeInFlight(reqId);
+  }
+  return ok;
+}
+
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!msg || !msg.cmd) return;
 
   switch (msg.cmd) {
     case "get_state": {
-      sendResponse(state);
+      stateReady.then(() => {
+        const cacheKey = msg.url ? normalizeCacheUrl(msg.url) : "";
+        const cachedPage = cacheKey && state.pageCache ? (state.pageCache[cacheKey] || null) : null;
+        sendResponse({
+          ...state,
+          cacheKey,
+          cachedPage,
+          probing: getProbingStatus(cacheKey),
+        });
+      });
       return true;
     }
 
     case "probe": {
-      state.currentUrl = msg.url;
-      state.info = null;
-      state.result = null;
-      pushLog(`Probing: ${msg.url}`);
-      const ok = sendToNative({ action: "probe", id: msg.id, url: msg.url });
-      sendResponse({ ok });
+      stateReady.then(() => {
+        state.currentUrl = msg.url;
+        state.result = null;
+        const ok = startProbeForUrl(msg.url, msg.id || uid(), "info", !!msg.force);
+        sendResponse({ ok });
+      });
+      return true;
+    }
+
+    case "refresh_page": {
+      stateReady.then(() => {
+        if (state.currentJobId || state.playlist.status === "running") {
+          sendResponse({ ok: false, reason: "download_active" });
+          return;
+        }
+        const cacheKey = normalizeCacheUrl(msg.url);
+        if (cacheKey && state.pageCache) {
+          delete state.pageCache[cacheKey];
+        }
+        const prevInFlight = inFlightByKey.get(cacheKey);
+        if (prevInFlight) {
+          if (prevInFlight.info) pendingProbes.delete(prevInFlight.info);
+          if (prevInFlight.playlist) pendingProbes.delete(prevInFlight.playlist);
+          inFlightByKey.delete(cacheKey);
+        }
+        state.currentUrl = msg.url;
+        state.info = null;
+        state.result = null;
+        state.playlist.info = null;
+        state.playlist.entries = [];
+        state.playlist.url = null;
+        persistState();
+
+        const okInfo = startProbeForUrl(msg.url, uid(), "info", true);
+        const okPlaylist = startProbeForUrl(msg.url, uid(), "playlist", true);
+        sendResponse({ ok: okInfo && okPlaylist, cacheKey });
+      });
       return true;
     }
 
@@ -431,26 +640,35 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     }
 
     case "probe_playlist": {
-      state.currentUrl = msg.url;
-      state.info = null;
-      state.playlist.info = null;
-      state.playlist.entries = [];
-      pushLog(`Probing playlist: ${msg.url}`);
-      const ok = sendToNative({ action: "probe_playlist", id: msg.id, url: msg.url });
-      sendResponse({ ok });
+      stateReady.then(() => {
+        state.currentUrl = msg.url;
+        const ok = startProbeForUrl(msg.url, msg.id || uid(), "playlist", !!msg.force);
+        sendResponse({ ok });
+      });
       return true;
     }
 
     case "start_playlist": {
-      state.playlist.status = "running";
-      state.playlist.currentIndex = -1;
-      state.playlist.completedCount = 0;
-      state.playlist.downloadType = msg.downloadType || "video";
-      state.playlist.downloadOpts = msg.downloadOpts || {};
-      state.playlist.cooldownSeconds = msg.cooldownSeconds != null ? msg.cooldownSeconds : 5;
-      pushLog(`Starting playlist download (${state.playlist.entries.length} videos, cooldown ${state.playlist.cooldownSeconds}s)`);
-      advancePlaylistQueue();
-      sendResponse({ ok: true });
+      stateReady.then(() => {
+        // Hydrate playlist queue from the current page's cache if needed
+        // (e.g. user switched back to a previously cached playlist tab).
+        const cacheKey = msg.url ? normalizeCacheUrl(msg.url) : normalizeCacheUrl(state.currentUrl);
+        const cachedPl = cacheKey && state.pageCache && state.pageCache[cacheKey]?.playlist;
+        if (cachedPl && cachedPl.is_playlist && Array.isArray(cachedPl.entries) && cachedPl.entries.length > 0) {
+          state.playlist.url = msg.url || state.currentUrl;
+          state.playlist.info = cachedPl.info || null;
+          state.playlist.entries = cachedPl.entries;
+        }
+        state.playlist.status = "running";
+        state.playlist.currentIndex = -1;
+        state.playlist.completedCount = 0;
+        state.playlist.downloadType = msg.downloadType || "video";
+        state.playlist.downloadOpts = msg.downloadOpts || {};
+        state.playlist.cooldownSeconds = msg.cooldownSeconds != null ? msg.cooldownSeconds : 5;
+        pushLog(`Starting playlist download (${state.playlist.entries.length} videos, cooldown ${state.playlist.cooldownSeconds}s)`);
+        advancePlaylistQueue();
+        sendResponse({ ok: true });
+      });
       return true;
     }
 

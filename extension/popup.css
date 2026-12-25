@@ -141,6 +141,38 @@ header {
 
 .header-controls { display: flex; align-items: center; gap: 10px; }
 
+.icon-btn {
+  width: 24px;
+  height: 22px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg-well);
+  color: var(--accent-1);
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  cursor: pointer;
+  font-size: 14px;
+  line-height: 1;
+  position: relative;
+  z-index: 6;
+}
+.icon-btn:not(:disabled):hover {
+  border-color: var(--accent-1);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--accent-1) 45%, transparent);
+}
+.icon-btn:not(:disabled):active { transform: translateY(1px); }
+.icon-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+.refresh-glyph { display: inline-block; }
+.icon-btn.spinning .refresh-glyph {
+  animation: retro-spin 0.8s linear infinite;
+}
+@keyframes retro-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
 .led {
   width: 9px;
   height: 9px;
