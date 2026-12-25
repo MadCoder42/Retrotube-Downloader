@@ -269,6 +269,45 @@ def _js_runtime_opts():
     return opts
 
 
+class _BridgeLogger:
+    """Minimal yt-dlp logger that forwards fragment/HTTP retry notices
+    to the extension's SYSTEM LOG without ever writing raw text to
+    stdout (which would corrupt Native Messaging framing)."""
+
+    def __init__(self, job):
+        self._job = job
+
+    def debug(self, msg):
+        if isinstance(msg, str) and ("Retrying" in msg or "Skipping fragment" in msg):
+            clean = re.sub(r"\s+", " ", strip_ansi(msg)).strip()
+            if clean:
+                send_log(clean)
+
+    def warning(self, msg):
+        pass
+
+    def error(self, msg):
+        # Record the underlying error so we can surface a clear message
+        # if yt-dlp's concurrent fragment pool aborts with a secondary
+        # "write to closed file" ValueError on the main thread.
+        if isinstance(msg, str) and msg.strip():
+            self._job["last_error"] = re.sub(r"\s+", " ", strip_ansi(msg)).strip()
+
+
+def _make_retry_sleep(job, base, factor, cap):
+    """Cancel-aware exponential backoff for yt-dlp's retry_sleep_functions.
+    Waits via job['cancel_event'].wait() so Stop cancels immediately
+    instead of blocking for the full backoff window."""
+    def sleep_fn(n):
+        if job["cancel_event"].is_set():
+            raise DownloadCancelled("Download cancelled by user.")
+        delay = min(base * (factor ** n), cap)
+        if job["cancel_event"].wait(delay):
+            raise DownloadCancelled("Download cancelled by user.")
+        return 0  # already slept interruptibly
+    return sleep_fn
+
+
 def base_opts(job):
     ffmpeg_loc = find_ffmpeg()
     opts = {
@@ -281,14 +320,26 @@ def base_opts(job):
         # Messaging frame stream and killing the connection mid-download.
         "noprogress": True,
         "logtostderr": True,
+        "logger": _BridgeLogger(job),
         "outtmpl": OUTTMPL,
-        # Download performance & resilience defaults (yt-dlp's Python API
-        # leaves retries/fragment_retries at 0, concurrent_fragment_downloads
-        # at 1, and buffersize at 1 KB, unlike typical fast CLI usage).
+        # Download performance & integrity defaults:
+        # - concurrent_fragment_downloads + 64KB buffer keep HLS/DASH fast.
+        # - skip_unavailable_fragments=False ensures yt-dlp never silently
+        #   drops failed segments and merges a video with missing seconds.
+        # - exponential retry_sleep_functions let transient 429/503/network
+        #   blips and Windows file-access locks recover instead of burning
+        #   all retries in milliseconds.
         "concurrent_fragment_downloads": CONCURRENT_FRAGMENTS,
         "buffersize": DOWNLOAD_BUFFER_SIZE,
         "retries": 10,
         "fragment_retries": 10,
+        "file_access_retries": 10,
+        "skip_unavailable_fragments": False,
+        "retry_sleep_functions": {
+            "http": _make_retry_sleep(job, 1.0, 1.5, 10.0),
+            "fragment": _make_retry_sleep(job, 1.0, 1.5, 10.0),
+            "file_access": _make_retry_sleep(job, 0.1, 2.0, 2.0),
+        },
         # Also checked here: this is the earliest hook yt-dlp calls
         # after extraction finishes and before the actual download
         # starts, so a Stop click that lands during the (sometimes
@@ -508,7 +559,13 @@ def run_job_in_thread(req_id, target):
                 cleanup_job_files(job)
                 send_message({"id": req_id, "type": "cancelled", "message": "Download cancelled and cleaned up."})
             else:
-                send_error(req_id, f"{e}")
+                msg = f"{e}"
+                if isinstance(e, ValueError) and "closed file" in msg and job and job.get("last_error"):
+                    msg = (
+                        "Download aborted to avoid missing video segments "
+                        f"({job['last_error']}). Try downloading again to resume."
+                    )
+                send_error(req_id, msg)
         finally:
             unregister_job(req_id)
 
