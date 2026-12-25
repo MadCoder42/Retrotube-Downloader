@@ -453,6 +453,21 @@ function setJobInFlight(inFlight) {
   updateRefreshButton();
 }
 
+function formatEta(seconds) {
+  if (typeof seconds !== "number" || !Number.isFinite(seconds) || seconds < 0) return "";
+  const total = Math.round(seconds);
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  if (h > 0) {
+    return `${h}h ${String(m).padStart(2, "0")}m ${String(s).padStart(2, "0")}s`;
+  }
+  if (m > 0) {
+    return `${m}m ${String(s).padStart(2, "0")}s`;
+  }
+  return `${s}s`;
+}
+
 function renderProgress(p) {
   els.progressSection.classList.remove("hidden");
   const stopping = p.stage === "stopping";
@@ -463,7 +478,8 @@ function renderProgress(p) {
     els.segmentFill.style.width = `${pct}%`;
   }
   els.progressSpeed.textContent = !stopping && p.speed ? `SPD ${p.speed}` : "";
-  els.progressEta.textContent = !stopping && p.eta != null ? `ETA ${p.eta}s` : "";
+  const etaText = !stopping ? formatEta(p.eta) : "";
+  els.progressEta.textContent = etaText ? `ETA ${etaText}` : "";
 }
 
 function hideProgress() {
