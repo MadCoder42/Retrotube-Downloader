@@ -1,10 +1,10 @@
 /**
  * options.js
  * ---------------------------------------------------------------------
- * Drives the RetroTube Downloader Settings page (options.html).
- * Reads/writes `retrotubeSettings` and keeps `retrotubeTheme` synced
- * bidirectionally in chrome.storage.local with instant save & live
- * updates across tabs.
+ * Drives the redesigned two-column RetroTube Settings Console
+ * (options.html). Reads/writes `retrotubeSettings` and keeps
+ * `retrotubeTheme` synced bidirectionally in chrome.storage.local with
+ * instant save & live updates across tabs.
  * ---------------------------------------------------------------------
  */
 
@@ -15,12 +15,14 @@ const $ = (sel) => document.querySelector(sel);
 const els = {
   saveStatus: $("#saveStatus"),
   quickThemeToggle: $("#quickThemeToggle"),
+  sideLinks: Array.from(document.querySelectorAll(".side-link")),
+  sections: Array.from(document.querySelectorAll(".settings-section")),
 
   overlayEnabled: $("#overlayEnabled"),
   detectorSubOptions: $("#detectorSubOptions"),
   headlessAudioDock: $("#headlessAudioDock"),
-  iconPosition: $("#iconPosition"),
-  visibilityMode: $("#visibilityMode"),
+  iconPositionGroup: $("#iconPositionGroup"),
+  visibilityModeGroup: $("#visibilityModeGroup"),
 
   domainInput: $("#domainInput"),
   addDomainBtn: $("#addDomainBtn"),
@@ -30,15 +32,17 @@ const els = {
 
   sendCookies: $("#sendCookies"),
 
-  defaultVideoFormat: $("#defaultVideoFormat"),
+  defaultVideoFormatGroup: $("#defaultVideoFormatGroup"),
   defaultVideoQuality: $("#defaultVideoQuality"),
-  defaultAudioFormat: $("#defaultAudioFormat"),
+  defaultAudioFormatGroup: $("#defaultAudioFormatGroup"),
   defaultAudioQuality: $("#defaultAudioQuality"),
-  defaultSubFormat: $("#defaultSubFormat"),
+  defaultSubFormatGroup: $("#defaultSubFormatGroup"),
   concurrentFragments: $("#concurrentFragments"),
+  fragDec: $("#fragDec"),
+  fragInc: $("#fragInc"),
   downloadDir: $("#downloadDir"),
 
-  themeSelect: $("#themeSelect"),
+  themeCards: Array.from(document.querySelectorAll(".theme-card")),
 
   resetBtn: $("#resetBtn"),
 };
@@ -51,15 +55,39 @@ let isSavingLocally = false;
 const systemDarkQuery = window.matchMedia("(prefers-color-scheme: dark)");
 
 /* ------------------------------------------------------------------ */
-/* Status badge                                                        */
+/* Status pill                                                         */
 /* ------------------------------------------------------------------ */
-function flashSaved(label = "SAVED \u2714") {
+function flashSaved(label = "Saved") {
   els.saveStatus.textContent = label;
   els.saveStatus.classList.add("visible");
   if (saveBadgeTimer) clearTimeout(saveBadgeTimer);
   saveBadgeTimer = setTimeout(() => {
     els.saveStatus.classList.remove("visible");
   }, 1800);
+}
+
+/* ------------------------------------------------------------------ */
+/* Segmented control helpers                                           */
+/* ------------------------------------------------------------------ */
+function setGroupValue(container, value) {
+  if (!container) return;
+  container.querySelectorAll("button[data-value]").forEach((btn) => {
+    const active = btn.dataset.value === String(value);
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-pressed", String(active));
+  });
+}
+
+function bindSegmented(container, key) {
+  if (!container) return;
+  container.addEventListener("click", (e) => {
+    const btn = e.target.closest("button[data-value]");
+    if (!btn || btn.disabled) return;
+    const val = btn.dataset.value;
+    if (currentSettings[key] !== val) {
+      updateSettings({ [key]: val });
+    }
+  });
 }
 
 /* ------------------------------------------------------------------ */
@@ -75,6 +103,12 @@ function applyTheme(themeValue) {
   const isLight = resolveIsLight(themeValue);
   document.body.classList.toggle("light-theme", isLight);
   els.quickThemeToggle.setAttribute("aria-pressed", String(isLight));
+
+  els.themeCards.forEach((card) => {
+    const active = card.dataset.themeValue === themeValue;
+    card.classList.toggle("active", active);
+    card.setAttribute("aria-checked", String(active));
+  });
 }
 
 systemDarkQuery.addEventListener("change", () => {
@@ -130,18 +164,18 @@ function renderAll(settings, { skipFocusedInputs = false } = {}) {
   setSwitch(els.overlayEnabled, settings.overlayEnabled);
   els.detectorSubOptions.classList.toggle("dimmed", !settings.overlayEnabled);
   setSwitch(els.headlessAudioDock, settings.headlessAudioDock);
-  els.iconPosition.value = settings.iconPosition;
-  els.visibilityMode.value = settings.visibilityMode;
+  setGroupValue(els.iconPositionGroup, settings.iconPosition);
+  setGroupValue(els.visibilityModeGroup, settings.visibilityMode);
 
   renderExcludedDomains(settings.excludedDomains);
 
   setSwitch(els.sendCookies, settings.sendCookies);
 
-  els.defaultVideoFormat.value = settings.defaultVideoFormat;
+  setGroupValue(els.defaultVideoFormatGroup, settings.defaultVideoFormat);
   els.defaultVideoQuality.value = settings.defaultVideoQuality;
-  els.defaultAudioFormat.value = settings.defaultAudioFormat;
+  setGroupValue(els.defaultAudioFormatGroup, settings.defaultAudioFormat);
   els.defaultAudioQuality.value = settings.defaultAudioQuality;
-  els.defaultSubFormat.value = settings.defaultSubFormat;
+  setGroupValue(els.defaultSubFormatGroup, settings.defaultSubFormat);
 
   if (!skipFocusedInputs || document.activeElement !== els.concurrentFragments) {
     els.concurrentFragments.value = String(settings.concurrentFragments);
@@ -150,14 +184,13 @@ function renderAll(settings, { skipFocusedInputs = false } = {}) {
     els.downloadDir.value = settings.downloadDir;
   }
 
-  els.themeSelect.value = settings.theme;
   applyTheme(settings.theme);
 }
 
 /* ------------------------------------------------------------------ */
 /* Persistence                                                         */
 /* ------------------------------------------------------------------ */
-async function persistSettings(nextSettings, label = "SAVED \u2714") {
+async function persistSettings(nextSettings, label = "Saved") {
   currentSettings = normalizeSettings(nextSettings);
   isSavingLocally = true;
   try {
@@ -169,14 +202,13 @@ async function persistSettings(nextSettings, label = "SAVED \u2714") {
     }
     flashSaved(label);
   } finally {
-    // Allow microtask queue to drain so our own onChanged handler ignores echo
     setTimeout(() => {
       isSavingLocally = false;
     }, 50);
   }
 }
 
-async function updateSettings(patch, label = "SAVED \u2714") {
+async function updateSettings(patch, label = "Saved") {
   const next = normalizeSettings({ ...currentSettings, ...patch });
   renderAll(next, { skipFocusedInputs: true });
   await persistSettings(next, label);
@@ -227,12 +259,41 @@ els.domainInput.addEventListener("keydown", (e) => {
 });
 
 /* ------------------------------------------------------------------ */
+/* Sidebar Scroll-Spy                                                  */
+/* ------------------------------------------------------------------ */
+function setActiveSideLink(sectionId) {
+  els.sideLinks.forEach((link) => {
+    link.classList.toggle("active", link.dataset.section === sectionId);
+  });
+}
+
+els.sideLinks.forEach((link) => {
+  link.addEventListener("click", () => {
+    setActiveSideLink(link.dataset.section);
+  });
+});
+
+if (typeof IntersectionObserver === "function" && els.sections.length > 0) {
+  const observer = new IntersectionObserver(
+    (entries) => {
+      for (const entry of entries) {
+        if (entry.isIntersecting) {
+          setActiveSideLink(entry.target.id);
+          break;
+        }
+      }
+    },
+    { rootMargin: "-15% 0px -65% 0px", threshold: 0.05 }
+  );
+  els.sections.forEach((sec) => observer.observe(sec));
+}
+
+/* ------------------------------------------------------------------ */
 /* Event bindings                                                      */
 /* ------------------------------------------------------------------ */
 function bindSwitch(btn, key) {
   btn.addEventListener("click", () => {
-    const nextVal = !isSwitchChecked(btn);
-    updateSettings({ [key]: nextVal });
+    updateSettings({ [key]: !isSwitchChecked(btn) });
   });
 }
 
@@ -240,38 +301,24 @@ bindSwitch(els.overlayEnabled, "overlayEnabled");
 bindSwitch(els.headlessAudioDock, "headlessAudioDock");
 bindSwitch(els.sendCookies, "sendCookies");
 
-els.iconPosition.addEventListener("change", () => {
-  updateSettings({ iconPosition: els.iconPosition.value });
-});
-
-els.visibilityMode.addEventListener("change", () => {
-  updateSettings({ visibilityMode: els.visibilityMode.value });
-});
-
-els.defaultVideoFormat.addEventListener("change", () => {
-  updateSettings({ defaultVideoFormat: els.defaultVideoFormat.value });
-});
+bindSegmented(els.iconPositionGroup, "iconPosition");
+bindSegmented(els.visibilityModeGroup, "visibilityMode");
+bindSegmented(els.defaultVideoFormatGroup, "defaultVideoFormat");
+bindSegmented(els.defaultAudioFormatGroup, "defaultAudioFormat");
+bindSegmented(els.defaultSubFormatGroup, "defaultSubFormat");
 
 els.defaultVideoQuality.addEventListener("change", () => {
   updateSettings({ defaultVideoQuality: els.defaultVideoQuality.value });
-});
-
-els.defaultAudioFormat.addEventListener("change", () => {
-  updateSettings({ defaultAudioFormat: els.defaultAudioFormat.value });
 });
 
 els.defaultAudioQuality.addEventListener("change", () => {
   updateSettings({ defaultAudioQuality: els.defaultAudioQuality.value });
 });
 
-els.defaultSubFormat.addEventListener("change", () => {
-  updateSettings({ defaultSubFormat: els.defaultSubFormat.value });
-});
-
-function commitFragments() {
-  const parsed = parseInt(els.concurrentFragments.value, 10);
-  const clamped = Number.isFinite(parsed)
-    ? Math.max(1, Math.min(32, parsed))
+function commitFragments(overrideVal) {
+  const raw = overrideVal !== undefined ? overrideVal : parseInt(els.concurrentFragments.value, 10);
+  const clamped = Number.isFinite(raw)
+    ? Math.max(1, Math.min(32, Math.round(raw)))
     : DEFAULT_SETTINGS.concurrentFragments;
   els.concurrentFragments.value = String(clamped);
   if (clamped !== currentSettings.concurrentFragments) {
@@ -279,8 +326,10 @@ function commitFragments() {
   }
 }
 
-els.concurrentFragments.addEventListener("change", commitFragments);
-els.concurrentFragments.addEventListener("blur", commitFragments);
+els.concurrentFragments.addEventListener("change", () => commitFragments());
+els.concurrentFragments.addEventListener("blur", () => commitFragments());
+els.fragDec.addEventListener("click", () => commitFragments(currentSettings.concurrentFragments - 1));
+els.fragInc.addEventListener("click", () => commitFragments(currentSettings.concurrentFragments + 1));
 
 function commitDownloadDir() {
   if (dirDebounceTimer) {
@@ -300,8 +349,13 @@ els.downloadDir.addEventListener("input", () => {
 els.downloadDir.addEventListener("change", commitDownloadDir);
 els.downloadDir.addEventListener("blur", commitDownloadDir);
 
-els.themeSelect.addEventListener("change", () => {
-  updateSettings({ theme: els.themeSelect.value });
+els.themeCards.forEach((card) => {
+  card.addEventListener("click", () => {
+    const val = card.dataset.themeValue;
+    if (val && val !== currentSettings.theme) {
+      updateSettings({ theme: val });
+    }
+  });
 });
 
 els.quickThemeToggle.addEventListener("click", () => {
@@ -314,7 +368,7 @@ els.resetBtn.addEventListener("click", () => {
   els.domainInput.value = "";
   const defaults = normalizeSettings(DEFAULT_SETTINGS);
   renderAll(defaults);
-  persistSettings(defaults, "RESET \u2714");
+  persistSettings(defaults, "Reset");
 });
 
 /* ------------------------------------------------------------------ */
@@ -334,7 +388,6 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
     const mapped = (newTheme === "dark" || newTheme === "light") ? newTheme : "system";
     if (mapped !== currentSettings.theme) {
       currentSettings = normalizeSettings({ ...currentSettings, theme: mapped });
-      els.themeSelect.value = currentSettings.theme;
       applyTheme(currentSettings.theme);
     }
   }

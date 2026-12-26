@@ -1,0 +1,591 @@
+/* =====================================================================
+   RetroTube Downloader — theme.css
+   Shared Neo-Retro Arcade (Dark) & Retro Console Light (Famicom Pearl)
+   Design System Tokens & Tactile Hardware Components
+   ===================================================================== */
+
+@font-face {
+  font-family: "Space Grotesk";
+  src: url("fonts/SpaceGrotesk-Variable.woff2") format("woff2");
+  font-weight: 300 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Press Start 2P";
+  src: url("fonts/PressStart2P-Regular.ttf") format("truetype");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root {
+  color-scheme: dark;
+  --font-ui: "Space Grotesk", "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-pixel: "Press Start 2P", ui-monospace, monospace;
+  --font-mono: "JetBrains Mono", "Cascadia Code", ui-monospace, SFMono-Regular, Consolas, monospace;
+
+  /* 3-step body typography discipline */
+  --text-heading: 15px;
+  --text-body: 13px;
+  --text-sm: 11.5px;
+
+  /* Radii & transitions */
+  --radius-shell: 14px;
+  --radius-card: 10px;
+  --radius-control: 8px;
+  --radius-pill: 7px;
+  --ease-snappy: cubic-bezier(0.22, 1, 0.36, 1);
+
+  /* ---- Dark Theme: Elevated Neo-Retro Arcade ---- */
+  --bg-deep: #090b16;
+  --bg-chassis: #121528;
+  --bg-surface: #181d36;
+  --bg-surface-hover: #20274a;
+  --bg-well: #0d1020;
+  --border: #2a3359;
+  --border-strong: #414f85;
+
+  --ink: #f2f5ff;
+  --ink-muted: #9ba6d1;
+  --ink-faint: #6c77a6;
+
+  --accent-cyan: #22e6ff;
+  --accent-cyan-soft: rgba(34, 230, 255, 0.13);
+  --accent-cyan-glow: rgba(34, 230, 255, 0.35);
+
+  --accent-magenta: #ff3b7f;
+  --accent-magenta-hover: #ff528e;
+  --accent-magenta-deep: #b81952;
+  --accent-magenta-ink: #ffffff;
+  --accent-magenta-glow: rgba(255, 59, 127, 0.35);
+
+  --accent-amber: #ffb830;
+  --accent-amber-soft: rgba(255, 184, 48, 0.14);
+
+  --ok: #22e6ff;
+  --danger: #ff5668;
+  --danger-soft: rgba(255, 86, 104, 0.14);
+  --danger-deep: #a61d2f;
+
+  --bezel-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  --well-inset: inset 0 1px 3px rgba(0, 0, 0, 0.45);
+  --shell-shadow: 0 0 0 1px var(--border), 0 14px 40px rgba(0, 0, 0, 0.65);
+  --crt-scanline-opacity: 0.28;
+}
+
+body.light-theme {
+  color-scheme: light;
+  /* ---- Light Theme: Retro Console Light (Famicom / Pearl Edition) ---- */
+  --bg-deep: #e3dfd4;
+  --bg-chassis: #f5f2ea;
+  --bg-surface: #ffffff;
+  --bg-surface-hover: #faf8f2;
+  --bg-well: #eae5d9;
+  --border: #cfc8b8;
+  --border-strong: #b0a896;
+
+  --ink: #171a29;
+  --ink-muted: #525973;
+  --ink-faint: #777f99;
+
+  --accent-cyan: #007c92;
+  --accent-cyan-soft: rgba(0, 124, 146, 0.11);
+  --accent-cyan-glow: rgba(0, 124, 146, 0.24);
+
+  --accent-magenta: #d92d62;
+  --accent-magenta-hover: #e63a6f;
+  --accent-magenta-deep: #9c1641;
+  --accent-magenta-ink: #ffffff;
+  --accent-magenta-glow: rgba(217, 45, 98, 0.28);
+
+  --accent-amber: #b36b00;
+  --accent-amber-soft: rgba(179, 107, 0, 0.11);
+
+  --ok: #00856f;
+  --danger: #c92a3e;
+  --danger-soft: rgba(201, 42, 62, 0.11);
+  --danger-deep: #8f1626;
+
+  --bezel-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  --well-inset: inset 0 1px 3px rgba(23, 26, 41, 0.08);
+  --shell-shadow: 0 0 0 1px var(--border), 0 10px 28px rgba(23, 26, 41, 0.12);
+  --crt-scanline-opacity: 0.12;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background: var(--bg-deep);
+  color: var(--ink);
+  font-family: var(--font-ui);
+  font-size: var(--text-body);
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+}
+
+button,
+select,
+input {
+  font-family: inherit;
+  font-size: inherit;
+}
+
+.hidden {
+  display: none !important;
+}
+
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Accessible focus ring */
+:focus-visible {
+  outline: 2px solid var(--accent-cyan);
+  outline-offset: 2px;
+}
+
+/* Custom sleek scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: var(--bg-well);
+  border-radius: 3px;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 3px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--accent-cyan);
+}
+
+/* ------------------------------------------------------------------ */
+/* Hardware Icon Buttons                                               */
+/* ------------------------------------------------------------------ */
+.icon-btn {
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg-surface);
+  color: var(--ink-muted);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  box-shadow: var(--bezel-highlight);
+  cursor: pointer;
+  transition: color 150ms var(--ease-snappy),
+              border-color 150ms var(--ease-snappy),
+              background-color 150ms var(--ease-snappy),
+              box-shadow 150ms var(--ease-snappy),
+              transform 120ms var(--ease-snappy);
+}
+.icon-btn svg {
+  width: 15px;
+  height: 15px;
+  display: block;
+}
+.icon-btn:not(:disabled):hover {
+  color: var(--accent-cyan);
+  border-color: var(--accent-cyan);
+  background: var(--bg-surface-hover);
+  box-shadow: 0 0 10px var(--accent-cyan-glow);
+}
+.icon-btn:not(:disabled):active {
+  transform: translateY(1px);
+}
+.icon-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+.icon-btn.spinning svg {
+  animation: rt-spin 0.8s linear infinite;
+}
+
+@keyframes rt-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+/* ------------------------------------------------------------------ */
+/* Tactile Hardware Power Switch (Dark / Light & Settings Toggles)     */
+/* ------------------------------------------------------------------ */
+.power-switch {
+  background: none;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+}
+.power-switch-track {
+  display: block;
+  width: 44px;
+  height: 24px;
+  border-radius: 999px;
+  background: var(--bg-well);
+  border: 1px solid var(--border);
+  box-shadow: var(--well-inset);
+  position: relative;
+  transition: border-color 180ms var(--ease-snappy),
+              background-color 180ms var(--ease-snappy),
+              box-shadow 180ms var(--ease-snappy);
+}
+.power-switch-thumb {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--ink-muted);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--bg-chassis);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+  transition: transform 180ms var(--ease-snappy),
+              background-color 180ms var(--ease-snappy);
+}
+.power-switch[aria-pressed="true"] .power-switch-track,
+.power-switch[aria-checked="true"] .power-switch-track {
+  border-color: var(--accent-cyan);
+  background: var(--accent-cyan-soft);
+  box-shadow: 0 0 10px var(--accent-cyan-glow);
+}
+.power-switch[aria-pressed="true"] .power-switch-thumb,
+.power-switch[aria-checked="true"] .power-switch-thumb {
+  transform: translateX(20px);
+  background: var(--accent-cyan);
+  color: #090b16;
+}
+body.light-theme .power-switch[aria-pressed="true"] .power-switch-thumb,
+body.light-theme .power-switch[aria-checked="true"] .power-switch-thumb {
+  color: #ffffff;
+}
+
+/* ------------------------------------------------------------------ */
+/* Connected Segmented Control (Format / Mode / Position pickers)      */
+/* ------------------------------------------------------------------ */
+.segmented-control {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  gap: 3px;
+  padding: 3px;
+  background: var(--bg-well);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  box-shadow: var(--well-inset);
+}
+.seg-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 6px 8px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink-muted);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color 150ms var(--ease-snappy),
+              background-color 150ms var(--ease-snappy),
+              border-color 150ms var(--ease-snappy),
+              box-shadow 150ms var(--ease-snappy);
+}
+.seg-btn:hover:not(:disabled):not(.active) {
+  color: var(--ink);
+  background: rgba(255, 255, 255, 0.04);
+}
+body.light-theme .seg-btn:hover:not(:disabled):not(.active) {
+  background: rgba(23, 26, 41, 0.05);
+}
+.seg-btn.active {
+  background: var(--bg-surface);
+  color: var(--accent-cyan);
+  border-color: var(--accent-cyan);
+  box-shadow: 0 0 10px var(--accent-cyan-glow), var(--bezel-highlight);
+}
+.seg-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* ------------------------------------------------------------------ */
+/* 1-Click Tactile Pill / Chip Selector Grid                           */
+/* ------------------------------------------------------------------ */
+.chip-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.chip-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 30px;
+  padding: 5px 11px;
+  background: var(--bg-well);
+  color: var(--ink-muted);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition: color 150ms var(--ease-snappy),
+              background-color 150ms var(--ease-snappy),
+              border-color 150ms var(--ease-snappy),
+              box-shadow 150ms var(--ease-snappy),
+              transform 110ms var(--ease-snappy);
+}
+.chip-btn:hover:not(:disabled):not(.active) {
+  color: var(--ink);
+  border-color: var(--border-strong);
+  background: var(--bg-surface);
+}
+.chip-btn.active {
+  background: var(--accent-cyan-soft);
+  color: var(--accent-cyan);
+  border-color: var(--accent-cyan);
+  box-shadow: 0 0 10px var(--accent-cyan-glow);
+}
+.chip-btn:not(:disabled):active {
+  transform: translateY(1px);
+}
+.chip-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+.chip-empty {
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: var(--radius-control);
+  border: 1px dashed var(--border);
+  background: var(--bg-well);
+  color: var(--ink-muted);
+  font-size: var(--text-sm);
+  text-align: center;
+}
+
+/* ------------------------------------------------------------------ */
+/* Selects & Text Inputs                                               */
+/* ------------------------------------------------------------------ */
+.retro-select,
+.retro-input {
+  width: 100%;
+  min-height: 36px;
+  padding: 7px 11px;
+  background: var(--bg-well);
+  color: var(--ink);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  box-shadow: var(--well-inset);
+  font-size: var(--text-body);
+  outline: none;
+  transition: border-color 150ms var(--ease-snappy),
+              box-shadow 150ms var(--ease-snappy);
+}
+.retro-select {
+  cursor: pointer;
+  padding-right: 10px;
+}
+.retro-select:focus,
+.retro-input:focus {
+  border-color: var(--accent-cyan);
+  box-shadow: 0 0 0 3px var(--accent-cyan-soft);
+}
+.retro-select:disabled,
+.retro-input:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.retro-input::placeholder {
+  color: var(--ink-faint);
+}
+
+/* Numeric Stepper */
+.stepper {
+  display: inline-flex;
+  align-items: stretch;
+  width: fit-content;
+  align-self: flex-start;
+  background: var(--bg-well);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  overflow: hidden;
+  box-shadow: var(--well-inset);
+}
+.stepper-btn {
+  width: 34px;
+  border: none;
+  background: var(--bg-surface);
+  color: var(--ink);
+  font-weight: 700;
+  font-size: 15px;
+  cursor: pointer;
+  transition: background-color 140ms var(--ease-snappy), color 140ms var(--ease-snappy);
+}
+.stepper-btn:hover:not(:disabled) {
+  background: var(--bg-surface-hover);
+  color: var(--accent-cyan);
+}
+.stepper-btn:active:not(:disabled) {
+  background: var(--accent-cyan-soft);
+}
+.stepper-input {
+  width: 60px;
+  border: none;
+  border-left: 1px solid var(--border);
+  border-right: 1px solid var(--border);
+  background: transparent;
+  color: var(--ink);
+  text-align: center;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  outline: none;
+  padding: 6px 4px;
+  -moz-appearance: textfield;
+}
+.stepper-input::-webkit-inner-spin-button,
+.stepper-input::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* Tactile 3D Arcade Action Buttons                                    */
+/* ------------------------------------------------------------------ */
+.retro-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 40px;
+  padding: 10px 16px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+  color: var(--ink);
+  font-size: var(--text-body);
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  cursor: pointer;
+  transition: transform 120ms var(--ease-snappy),
+              box-shadow 140ms var(--ease-snappy),
+              background-color 140ms var(--ease-snappy),
+              border-color 140ms var(--ease-snappy),
+              color 140ms var(--ease-snappy);
+}
+.retro-btn svg {
+  width: 16px;
+  height: 16px;
+  flex: none;
+}
+
+.retro-btn.primary {
+  background: var(--accent-magenta);
+  border-color: var(--accent-magenta);
+  color: var(--accent-magenta-ink);
+  box-shadow: 0 3px 0 var(--accent-magenta-deep), 0 6px 18px var(--accent-magenta-glow);
+}
+.retro-btn.primary:not(:disabled):hover {
+  background: var(--accent-magenta-hover);
+  transform: translateY(-1px);
+  box-shadow: 0 4px 0 var(--accent-magenta-deep), 0 8px 22px var(--accent-magenta-glow);
+}
+.retro-btn.primary:not(:disabled):active {
+  transform: translateY(2px);
+  box-shadow: 0 1px 0 var(--accent-magenta-deep), 0 2px 8px var(--accent-magenta-glow);
+}
+
+.retro-btn.danger {
+  background: var(--danger-soft);
+  border-color: var(--danger);
+  color: var(--danger);
+  box-shadow: 0 2px 0 var(--danger-deep);
+}
+.retro-btn.danger:not(:disabled):hover {
+  background: var(--danger);
+  color: #ffffff;
+  transform: translateY(-1px);
+}
+.retro-btn.danger:not(:disabled):active {
+  transform: translateY(1px);
+  box-shadow: 0 1px 0 var(--danger-deep);
+}
+
+.retro-btn.ghost {
+  background: var(--bg-well);
+  border-color: var(--border);
+  color: var(--ink-muted);
+}
+.retro-btn.ghost:not(:disabled):hover {
+  color: var(--accent-cyan);
+  border-color: var(--accent-cyan);
+}
+
+.retro-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+  box-shadow: none;
+  transform: none;
+}
+
+/* ------------------------------------------------------------------ */
+/* Segmented Arcade LED Progress Meter                                 */
+/* ------------------------------------------------------------------ */
+.segment-bar {
+  height: 14px;
+  padding: 2px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: var(--bg-deep);
+  box-shadow: var(--well-inset);
+  overflow: hidden;
+}
+.segment-fill {
+  height: 100%;
+  width: 0%;
+  border-radius: 3px;
+  background-image:
+    repeating-linear-gradient(
+      to right,
+      var(--bg-deep) 0,
+      var(--bg-deep) 2px,
+      transparent 2px,
+      transparent 9px
+    ),
+    linear-gradient(90deg, var(--accent-cyan) 0%, var(--accent-magenta) 100%);
+  box-shadow: 0 0 10px var(--accent-cyan-glow);
+  transition: width 220ms var(--ease-snappy);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+  }
+}

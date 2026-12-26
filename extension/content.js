@@ -70,6 +70,7 @@
   const HEADLESS_ID = "__headless__";
   const ICON_URL = chrome.runtime.getURL("icons/icon48.png");
   const FONT_URL = chrome.runtime.getURL("fonts/PressStart2P-Regular.ttf");
+  const UI_FONT_URL = chrome.runtime.getURL("fonts/SpaceGrotesk-Variable.woff2");
 
   const VIDEO_FORMATS = [
     { value: "mp4", label: "MP4" },
@@ -78,18 +79,18 @@
   ];
   const AUDIO_FORMATS = [
     { value: "mp3", label: "MP3" },
-    { value: "m4a", label: "M4A (AAC)" },
+    { value: "m4a", label: "M4A" },
     { value: "opus", label: "OPUS" },
     { value: "wav", label: "WAV" },
   ];
   const AUDIO_QUALITIES = [
-    { value: "best", label: "Best available" },
-    { value: "320", label: "320 kbps" },
-    { value: "256", label: "256 kbps" },
-    { value: "192", label: "192 kbps" },
-    { value: "128", label: "128 kbps" },
-    { value: "96", label: "96 kbps" },
-    { value: "64", label: "64 kbps" },
+    { value: "best", label: "Best" },
+    { value: "320", label: "320k" },
+    { value: "256", label: "256k" },
+    { value: "192", label: "192k" },
+    { value: "128", label: "128k" },
+    { value: "96", label: "96k" },
+    { value: "64", label: "64k" },
   ];
   const SUB_FORMATS = [
     { value: "srt", label: "SRT" },
@@ -354,7 +355,7 @@
   }
 
   /* ---------------------------------------------------------------- */
-  /* Shadow DOM CSS (exact Arcade Cabinet Dark & Handheld LCD Light)   */
+  /* Shadow DOM CSS (Neo-Retro Arcade Dark & Retro Console Light)      */
   /* ---------------------------------------------------------------- */
   function buildShadowCss() {
     return `
@@ -363,26 +364,35 @@
       }
 
       .rt-root {
+        --font-ui: "RetroTubeUI", "Space Grotesk", "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
         --font-pixel: "RetroTubePixel", "Press Start 2P", ui-monospace, monospace;
-        --font-body: "JetBrains Mono", "Fira Code", ui-monospace, SFMono-Regular, Consolas, monospace;
+        --ease: cubic-bezier(0.22, 1, 0.36, 1);
 
-        /* Arcade Cabinet (Dark) */
-        --bg-deep: #0d0818;
-        --bg-panel: #1a0f2e;
-        --bg-panel-2: #221641;
-        --bg-well: #100920;
-        --line: #3a2a5c;
-        --ink: #eef0ff;
-        --ink-dim: #9b91c4;
-        --accent-1: #29f1ff;
-        --accent-2: #ff2e88;
-        --accent-3: #ffcc00;
-        --ok: #29f1ff;
-        --danger: #ff5468;
-        --shadow-glow: 0 0 0 1px var(--line), 0 8px 30px rgba(0, 0, 0, 0.65);
+        /* Elevated Neo-Retro Arcade (Dark) */
+        --bg-deep: #090b16;
+        --bg-chassis: #121528;
+        --bg-surface: #181d36;
+        --bg-surface-hover: #20274a;
+        --bg-well: #0d1020;
+        --border: #2a3359;
+        --border-strong: #414f85;
+        --ink: #f2f5ff;
+        --ink-muted: #9ba6d1;
+        --accent-cyan: #22e6ff;
+        --accent-cyan-soft: rgba(34, 230, 255, 0.14);
+        --accent-cyan-glow: rgba(34, 230, 255, 0.35);
+        --accent-magenta: #ff3b7f;
+        --accent-magenta-hover: #ff528e;
+        --accent-magenta-deep: #b81952;
+        --accent-magenta-glow: rgba(255, 59, 127, 0.35);
+        --accent-amber: #ffb830;
+        --ok: #22e6ff;
+        --danger: #ff5668;
+        --danger-soft: rgba(255, 86, 104, 0.14);
+        --shell-shadow: 0 0 0 1px var(--border), 0 14px 36px rgba(0, 0, 0, 0.65);
 
-        font-family: var(--font-body);
-        font-size: 11px;
+        font-family: var(--font-ui);
+        font-size: 12.5px;
         line-height: 1.45;
         color: var(--ink);
         text-align: left;
@@ -394,20 +404,28 @@
       }
 
       .rt-root.light-theme {
-        /* Handheld LCD (Light) */
-        --bg-deep: #c6d98c;
-        --bg-panel: #dbe8ab;
-        --bg-panel-2: #cfe09c;
-        --bg-well: #b9cf80;
-        --line: #4d5e2c;
-        --ink: #24330f;
-        --ink-dim: #4d5e2c;
-        --accent-1: #24330f;
-        --accent-2: #b5460f;
-        --accent-3: #6b7f1f;
-        --ok: #24330f;
-        --danger: #b5460f;
-        --shadow-glow: 0 0 0 1px var(--line), 0 8px 20px rgba(36, 51, 15, 0.28);
+        /* Retro Console Light (Famicom / Pearl Edition) */
+        --bg-deep: #e3dfd4;
+        --bg-chassis: #f5f2ea;
+        --bg-surface: #ffffff;
+        --bg-surface-hover: #faf8f2;
+        --bg-well: #eae5d9;
+        --border: #cfc8b8;
+        --border-strong: #b0a896;
+        --ink: #171a29;
+        --ink-muted: #525973;
+        --accent-cyan: #007c92;
+        --accent-cyan-soft: rgba(0, 124, 146, 0.11);
+        --accent-cyan-glow: rgba(0, 124, 146, 0.24);
+        --accent-magenta: #d92d62;
+        --accent-magenta-hover: #e63a6f;
+        --accent-magenta-deep: #9c1641;
+        --accent-magenta-glow: rgba(217, 45, 98, 0.28);
+        --accent-amber: #b36b00;
+        --ok: #00856f;
+        --danger: #c92a3e;
+        --danger-soft: rgba(201, 42, 62, 0.11);
+        --shell-shadow: 0 0 0 1px var(--border), 0 10px 26px rgba(23, 26, 41, 0.18);
       }
 
       .rt-hidden {
@@ -416,25 +434,28 @@
 
       button, select {
         font-family: inherit;
+        font-size: inherit;
         margin: 0;
       }
 
-      /* Floating Icon Button (30x30px) */
+      /* Floating CRT Badge Button (32x32px) */
       .rt-float-btn {
         position: fixed;
-        width: 30px;
-        height: 30px;
-        padding: 3px;
+        width: 32px;
+        height: 32px;
+        padding: 4px;
         display: inline-flex;
         align-items: center;
         justify-content: center;
-        background: var(--bg-panel);
-        border: 2px solid var(--line);
-        border-radius: 5px;
-        box-shadow: 0 2px 10px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(41, 241, 255, 0.18);
+        background: color-mix(in srgb, var(--bg-chassis) 90%, transparent);
+        backdrop-filter: blur(8px);
+        -webkit-backdrop-filter: blur(8px);
+        border: 1.5px solid var(--border-strong);
+        border-radius: 9px;
+        box-shadow: 0 4px 14px rgba(0, 0, 0, 0.42);
         cursor: pointer;
-        opacity: 0.55;
-        transition: opacity 0.14s ease, transform 0.12s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+        opacity: 0.65;
+        transition: opacity 150ms var(--ease), transform 130ms var(--ease), border-color 150ms var(--ease), box-shadow 150ms var(--ease);
         pointer-events: auto;
         z-index: 10;
         user-select: none;
@@ -442,42 +463,42 @@
       .rt-float-btn:hover,
       .rt-float-btn.rt-open {
         opacity: 1;
-        border-color: var(--accent-1);
-        box-shadow: 0 0 10px color-mix(in srgb, var(--accent-1) 55%, transparent), 0 4px 14px rgba(0, 0, 0, 0.6);
+        border-color: var(--accent-cyan);
+        box-shadow: 0 0 14px var(--accent-cyan-glow), 0 6px 18px rgba(0, 0, 0, 0.55);
         transform: translateY(-1px);
       }
       .rt-float-btn:active {
         transform: translateY(0px);
       }
       .rt-float-btn img {
-        width: 20px;
-        height: 20px;
+        width: 22px;
+        height: 22px;
         display: block;
-        image-rendering: pixelated;
+        border-radius: 4px;
         pointer-events: none;
       }
 
-      /* Headless Audio Dock Button (bottom-right) */
+      /* Headless Audio Dock Pill (bottom-right) */
       .rt-dock-btn {
         position: fixed;
         right: 16px;
         bottom: 16px;
-        width: auto;
-        min-width: 34px;
-        height: 32px;
-        padding: 0 8px 0 5px;
-        gap: 6px;
+        height: 36px;
+        padding: 0 11px 0 7px;
+        gap: 7px;
         display: inline-flex;
         align-items: center;
         justify-content: center;
-        background: var(--bg-panel);
-        color: var(--accent-1);
-        border: 2px solid var(--line);
-        border-radius: 6px;
-        box-shadow: var(--shadow-glow);
+        background: color-mix(in srgb, var(--bg-chassis) 94%, transparent);
+        backdrop-filter: blur(10px);
+        -webkit-backdrop-filter: blur(10px);
+        color: var(--ink);
+        border: 1.5px solid var(--border-strong);
+        border-radius: 999px;
+        box-shadow: var(--shell-shadow);
         cursor: pointer;
-        opacity: 0.72;
-        transition: opacity 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+        opacity: 0.82;
+        transition: opacity 150ms var(--ease), border-color 150ms var(--ease), box-shadow 150ms var(--ease), transform 130ms var(--ease);
         pointer-events: auto;
         z-index: 12;
         user-select: none;
@@ -485,144 +506,125 @@
       .rt-dock-btn:hover,
       .rt-dock-btn.rt-open {
         opacity: 1;
-        border-color: var(--accent-1);
-        box-shadow: 0 0 12px color-mix(in srgb, var(--accent-1) 55%, transparent), var(--shadow-glow);
+        border-color: var(--accent-cyan);
+        box-shadow: 0 0 14px var(--accent-cyan-glow), var(--shell-shadow);
+        transform: translateY(-1px);
       }
       .rt-dock-btn img {
-        width: 18px;
-        height: 18px;
-        image-rendering: pixelated;
+        width: 22px;
+        height: 22px;
+        border-radius: 5px;
         display: block;
       }
       .rt-dock-label {
-        font-family: var(--font-pixel);
-        font-size: 7px;
-        letter-spacing: 0.4px;
-        color: var(--accent-1);
+        font-size: 11.5px;
+        font-weight: 700;
+        letter-spacing: 0.02em;
+        color: var(--ink);
       }
       .rt-dock-led {
-        width: 6px;
-        height: 6px;
+        width: 7px;
+        height: 7px;
         border-radius: 50%;
-        background: var(--ink-dim);
+        background: var(--ink-muted);
       }
       .rt-dock-btn.rt-playing .rt-dock-led {
-        background: var(--accent-2);
-        box-shadow: 0 0 6px var(--accent-2);
+        background: var(--accent-magenta);
+        box-shadow: 0 0 8px var(--accent-magenta);
         animation: rt-pulse 1.2s ease-in-out infinite;
       }
       @keyframes rt-pulse {
-        0%, 100% { opacity: 1; }
-        50% { opacity: 0.35; }
+        0%, 100% { opacity: 1; transform: scale(1); }
+        50% { opacity: 0.45; transform: scale(0.85); }
       }
 
-      /* 3-Tab Retro Dropdown */
+      /* 3-Tab Neo-Retro Overlay Dropdown */
       .rt-dropdown {
         position: fixed;
-        width: 280px;
+        width: 304px;
         max-width: calc(100vw - 16px);
         max-height: calc(100vh - 16px);
         overflow-y: auto;
-        background: var(--bg-panel);
-        border: 2px solid var(--accent-1);
-        border-radius: 8px;
-        box-shadow: var(--shadow-glow);
-        padding: 10px;
+        background: var(--bg-chassis);
+        border: 1.5px solid var(--accent-cyan);
+        border-radius: 13px;
+        box-shadow: 0 0 18px var(--accent-cyan-glow), var(--shell-shadow);
+        padding: 12px;
         pointer-events: auto;
         z-index: 30;
         color: var(--ink);
       }
 
-      .rt-scanlines {
-        position: absolute;
-        inset: 0;
-        pointer-events: none;
-        border-radius: 6px;
-        background: repeating-linear-gradient(
-          to bottom,
-          rgba(0, 0, 0, 0.14) 0px,
-          rgba(0, 0, 0, 0.14) 1px,
-          transparent 1px,
-          transparent 3px
-        );
-        opacity: 0.45;
-        z-index: 0;
-      }
-      .rt-root.light-theme .rt-scanlines {
-        opacity: 0.12;
-      }
-
       .rt-dd-inner {
-        position: relative;
-        z-index: 1;
         display: flex;
         flex-direction: column;
-        gap: 8px;
+        gap: 10px;
       }
 
       .rt-dd-header {
         display: flex;
         align-items: center;
-        gap: 6px;
-        padding-bottom: 6px;
-        border-bottom: 1px solid var(--line);
+        gap: 8px;
+        padding-bottom: 9px;
+        border-bottom: 1px solid var(--border);
       }
       .rt-dd-icon {
-        width: 18px;
-        height: 18px;
+        width: 24px;
+        height: 24px;
+        border-radius: 6px;
         flex: none;
-        image-rendering: pixelated;
       }
       .rt-dd-title-wrap {
         flex: 1;
         min-width: 0;
       }
       .rt-dd-title {
-        font-size: 11px;
-        font-weight: 600;
+        font-size: 12.5px;
+        font-weight: 700;
         color: var(--ink);
         white-space: nowrap;
         overflow: hidden;
         text-overflow: ellipsis;
       }
       .rt-dd-status {
-        font-family: var(--font-pixel);
-        font-size: 6.5px;
-        color: var(--ink-dim);
-        margin-top: 2px;
+        font-size: 11px;
+        font-weight: 600;
+        color: var(--ink-muted);
+        margin-top: 1px;
         white-space: nowrap;
         overflow: hidden;
         text-overflow: ellipsis;
       }
-      .rt-dd-status.rt-ok { color: var(--accent-1); }
+      .rt-dd-status.rt-ok { color: var(--accent-cyan); }
       .rt-dd-status.rt-err { color: var(--danger); }
 
       .rt-icon-btn {
-        width: 22px;
-        height: 20px;
+        width: 26px;
+        height: 26px;
         flex: none;
         padding: 0;
         display: inline-flex;
         align-items: center;
         justify-content: center;
-        background: var(--bg-well);
-        color: var(--accent-1);
-        border: 1px solid var(--line);
-        border-radius: 3px;
+        background: var(--bg-surface);
+        color: var(--ink-muted);
+        border: 1px solid var(--border);
+        border-radius: 7px;
         cursor: pointer;
-        font-size: 13px;
+        font-size: 14px;
         line-height: 1;
+        transition: color 140ms var(--ease), border-color 140ms var(--ease), background-color 140ms var(--ease);
       }
       .rt-icon-btn:hover:not(:disabled) {
-        border-color: var(--accent-1);
+        color: var(--accent-cyan);
+        border-color: var(--accent-cyan);
+        background: var(--bg-surface-hover);
       }
       .rt-icon-btn:disabled {
-        opacity: 0.45;
+        opacity: 0.4;
         cursor: not-allowed;
       }
-      .rt-spin-glyph {
-        display: inline-block;
-      }
+      .rt-spin-glyph { display: inline-block; }
       .rt-icon-btn.rt-spinning .rt-spin-glyph {
         animation: rt-spin 0.8s linear infinite;
       }
@@ -635,101 +637,171 @@
       .rt-stream-wrap {
         display: flex;
         flex-direction: column;
-        gap: 3px;
+        gap: 5px;
       }
 
-      /* Tabs */
+      /* Connected Segmented Tabs */
       .rt-tabs {
         display: grid;
         grid-template-columns: 1fr 1fr 1fr;
-        gap: 4px;
+        gap: 3px;
+        padding: 3px;
+        background: var(--bg-well);
+        border: 1px solid var(--border);
+        border-radius: 8px;
       }
       .rt-tab-btn {
-        font-family: var(--font-pixel);
-        font-size: 7.5px;
-        padding: 6px 2px;
-        background: var(--bg-well);
-        color: var(--ink-dim);
-        border: 1px solid var(--line);
-        border-radius: 4px;
+        font-size: 11.5px;
+        font-weight: 700;
+        padding: 6px 4px;
+        background: transparent;
+        color: var(--ink-muted);
+        border: 1px solid transparent;
+        border-radius: 6px;
         cursor: pointer;
         text-align: center;
+        transition: color 140ms var(--ease), background-color 140ms var(--ease), border-color 140ms var(--ease), box-shadow 140ms var(--ease);
       }
-      .rt-tab-btn:hover {
+      .rt-tab-btn:hover:not(.rt-active) {
         color: var(--ink);
       }
       .rt-tab-btn.rt-active {
-        background: var(--bg-panel-2);
-        color: var(--accent-1);
-        border-color: var(--accent-1);
-        box-shadow: inset 0 0 0 1px var(--accent-1);
+        background: var(--bg-surface);
+        color: var(--accent-cyan);
+        border-color: var(--accent-cyan);
+        box-shadow: 0 0 10px var(--accent-cyan-glow);
       }
 
       /* Panel */
       .rt-panel {
         display: flex;
         flex-direction: column;
-        gap: 6px;
-        padding: 8px;
-        background: var(--bg-panel-2);
-        border: 1px solid var(--line);
-        border-radius: 6px;
+        gap: 9px;
+        padding: 10px;
+        background: var(--bg-surface);
+        border: 1px solid var(--border);
+        border-radius: 10px;
       }
 
       .rt-field-label {
-        font-family: var(--font-pixel);
-        font-size: 6.5px;
-        color: var(--accent-3);
-        letter-spacing: 0.4px;
+        font-size: 11px;
+        font-weight: 600;
+        color: var(--ink-muted);
+      }
+
+      /* 1-Click Tactile Chip Grid & Segmented Bar */
+      .rt-chip-group {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 5px;
+      }
+      .rt-chip-btn {
+        min-height: 27px;
+        padding: 4px 9px;
+        border-radius: 6px;
+        border: 1px solid var(--border);
+        background: var(--bg-well);
+        color: var(--ink-muted);
+        font-size: 11px;
+        font-weight: 600;
+        font-variant-numeric: tabular-nums;
+        cursor: pointer;
+        transition: color 140ms var(--ease), background-color 140ms var(--ease), border-color 140ms var(--ease), box-shadow 140ms var(--ease);
+      }
+      .rt-chip-btn:hover:not(:disabled):not(.rt-active) {
+        color: var(--ink);
+        border-color: var(--border-strong);
+      }
+      .rt-chip-btn.rt-active {
+        background: var(--accent-cyan-soft);
+        color: var(--accent-cyan);
+        border-color: var(--accent-cyan);
+        box-shadow: 0 0 8px var(--accent-cyan-glow);
+      }
+      .rt-chip-btn:disabled {
+        opacity: 0.4;
+        cursor: not-allowed;
+      }
+
+      .rt-seg-row {
+        display: grid;
+        grid-auto-flow: column;
+        grid-auto-columns: 1fr;
+        gap: 3px;
+        padding: 3px;
+        background: var(--bg-well);
+        border: 1px solid var(--border);
+        border-radius: 7px;
+      }
+      .rt-seg-btn {
+        padding: 5px 4px;
+        border-radius: 5px;
+        border: 1px solid transparent;
+        background: transparent;
+        color: var(--ink-muted);
+        font-size: 11px;
+        font-weight: 700;
+        cursor: pointer;
+        transition: color 140ms var(--ease), background-color 140ms var(--ease), border-color 140ms var(--ease);
+      }
+      .rt-seg-btn:hover:not(:disabled):not(.rt-active) {
+        color: var(--ink);
+      }
+      .rt-seg-btn.rt-active {
+        background: var(--bg-surface);
+        color: var(--accent-cyan);
+        border-color: var(--accent-cyan);
       }
 
       .rt-select {
         width: 100%;
-        padding: 6px 7px;
+        padding: 7px 9px;
         background: var(--bg-well);
         color: var(--ink);
-        border: 1px solid var(--line);
-        border-radius: 4px;
-        font-size: 11px;
+        border: 1px solid var(--border);
+        border-radius: 7px;
+        font-size: 12px;
         outline: none;
       }
       .rt-select:focus {
-        border-color: var(--accent-1);
+        border-color: var(--accent-cyan);
       }
       .rt-select:disabled {
-        opacity: 0.5;
+        opacity: 0.45;
       }
 
+      /* 3D Arcade CTA Button */
       .rt-btn {
         margin-top: 2px;
-        padding: 8px 10px;
-        font-family: var(--font-pixel);
-        font-size: 8px;
-        letter-spacing: 0.4px;
-        border-radius: 4px;
-        border: 1px solid var(--line);
+        padding: 9px 12px;
+        font-size: 12.5px;
+        font-weight: 700;
+        border-radius: 8px;
+        border: 1px solid var(--border);
         cursor: pointer;
         background: var(--bg-well);
         color: var(--ink);
         text-align: center;
+        transition: transform 110ms var(--ease), box-shadow 140ms var(--ease), background-color 140ms var(--ease);
       }
       .rt-btn.rt-primary {
-        background: var(--accent-2);
-        color: #0d0818;
-        border-color: var(--accent-2);
-      }
-      .rt-root.light-theme .rt-btn.rt-primary {
-        color: #f4f7e4;
+        background: var(--accent-magenta);
+        color: #ffffff;
+        border-color: var(--accent-magenta);
+        box-shadow: 0 3px 0 var(--accent-magenta-deep), 0 6px 16px var(--accent-magenta-glow);
       }
       .rt-btn:disabled {
-        opacity: 0.45;
+        opacity: 0.42;
         cursor: not-allowed;
+        box-shadow: none;
       }
       .rt-btn.rt-primary:not(:disabled):hover {
-        filter: brightness(1.08);
+        background: var(--accent-magenta-hover);
+        transform: translateY(-1px);
       }
       .rt-btn.rt-primary:not(:disabled):active {
-        transform: translateY(1px);
+        transform: translateY(2px);
+        box-shadow: 0 1px 0 var(--accent-magenta-deep);
       }
 
       /* Footer */
@@ -737,42 +809,43 @@
         display: flex;
         align-items: center;
         justify-content: space-between;
-        gap: 6px;
-        padding-top: 4px;
-        border-top: 1px solid var(--line);
+        gap: 8px;
+        padding-top: 6px;
+        border-top: 1px solid var(--border);
       }
       .rt-link-btn {
         background: none;
         border: none;
-        color: var(--ink-dim);
-        font-size: 10px;
+        color: var(--ink-muted);
+        font-size: 11px;
+        font-weight: 600;
         cursor: pointer;
         padding: 2px 3px;
-        text-decoration: underline;
+        transition: color 140ms var(--ease);
       }
       .rt-link-btn:hover {
-        color: var(--accent-1);
+        color: var(--accent-cyan);
       }
 
       /* Mini Progress Bar Popup Stack */
       .rt-progress-stack {
         position: fixed;
-        width: 268px;
+        width: 280px;
         max-width: calc(100vw - 16px);
         display: flex;
         flex-direction: column;
-        gap: 6px;
+        gap: 7px;
         pointer-events: none;
         z-index: 25;
       }
 
       .rt-progress-card {
         position: relative;
-        padding: 8px 9px;
-        background: var(--bg-panel);
-        border: 1.5px solid var(--accent-1);
-        border-radius: 6px;
-        box-shadow: var(--shadow-glow);
+        padding: 10px 11px;
+        background: var(--bg-chassis);
+        border: 1.5px solid var(--accent-cyan);
+        border-radius: 10px;
+        box-shadow: 0 0 14px var(--accent-cyan-glow), var(--shell-shadow);
         pointer-events: auto;
         color: var(--ink);
       }
@@ -781,6 +854,7 @@
       }
       .rt-progress-card.rt-error {
         border-color: var(--danger);
+        box-shadow: var(--shell-shadow);
       }
 
       .rt-prog-top {
@@ -788,29 +862,29 @@
         align-items: center;
         justify-content: space-between;
         gap: 6px;
-        margin-bottom: 5px;
+        margin-bottom: 6px;
       }
       .rt-prog-left {
         display: flex;
         align-items: center;
-        gap: 5px;
+        gap: 6px;
         min-width: 0;
         flex: 1;
       }
       .rt-prog-badge {
-        font-family: var(--font-pixel);
-        font-size: 6.5px;
-        padding: 2px 4px;
-        border-radius: 3px;
-        background: var(--bg-panel-2);
-        border: 1px solid var(--line);
-        color: var(--accent-3);
+        font-size: 10px;
+        font-weight: 700;
+        padding: 2px 6px;
+        border-radius: 5px;
+        background: var(--accent-cyan-soft);
+        border: 1px solid var(--accent-cyan);
+        color: var(--accent-cyan);
         flex: none;
       }
       .rt-prog-stage {
-        font-family: var(--font-pixel);
-        font-size: 6.5px;
-        color: var(--accent-1);
+        font-size: 11px;
+        font-weight: 700;
+        color: var(--ink);
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
@@ -821,43 +895,45 @@
       .rt-prog-right {
         display: flex;
         align-items: center;
-        gap: 5px;
+        gap: 6px;
         flex: none;
       }
       .rt-prog-pct {
-        font-family: var(--font-pixel);
-        font-size: 7px;
+        font-size: 11.5px;
+        font-weight: 700;
+        font-variant-numeric: tabular-nums;
         color: var(--ink);
       }
 
       .rt-mini-action {
-        width: 20px;
-        height: 18px;
+        width: 22px;
+        height: 22px;
         padding: 0;
         display: inline-flex;
         align-items: center;
         justify-content: center;
-        background: var(--bg-well);
+        background: var(--danger-soft);
         color: var(--danger);
         border: 1px solid var(--danger);
-        border-radius: 3px;
+        border-radius: 6px;
         cursor: pointer;
         font-size: 10px;
         line-height: 1;
+        transition: background-color 140ms var(--ease), color 140ms var(--ease);
       }
       .rt-mini-action:hover:not(:disabled) {
         background: var(--danger);
-        color: #10091f;
+        color: #ffffff;
       }
       .rt-mini-action.rt-close {
-        color: var(--ink-dim);
-        border-color: var(--line);
-        font-size: 12px;
+        color: var(--ink-muted);
+        border-color: var(--border);
+        background: var(--bg-surface);
+        font-size: 13px;
       }
       .rt-mini-action.rt-close:hover {
-        color: var(--accent-1);
-        border-color: var(--accent-1);
-        background: var(--bg-well);
+        color: var(--accent-cyan);
+        border-color: var(--accent-cyan);
       }
       .rt-mini-action:disabled {
         opacity: 0.45;
@@ -866,45 +942,47 @@
 
       .rt-seg-bar {
         height: 11px;
-        border: 1px solid var(--line);
-        border-radius: 2px;
+        border: 1px solid var(--border);
+        border-radius: 5px;
         background: var(--bg-deep);
         padding: 2px;
+        overflow: hidden;
       }
       .rt-seg-fill {
         height: 100%;
         width: 0%;
-        border-radius: 1px;
+        border-radius: 3px;
         background-image:
           repeating-linear-gradient(
             to right,
-            var(--bg-well) 0, var(--bg-well) 2px,
-            transparent 2px, transparent 7px
+            var(--bg-deep) 0, var(--bg-deep) 2px,
+            transparent 2px, transparent 8px
           ),
-          linear-gradient(to right, var(--accent-1), var(--accent-2));
-        transition: width 0.2s ease-out;
+          linear-gradient(90deg, var(--accent-cyan), var(--accent-magenta));
+        transition: width 220ms var(--ease);
       }
       .rt-progress-card.rt-done .rt-seg-fill {
         background-image:
           repeating-linear-gradient(
             to right,
-            var(--bg-well) 0, var(--bg-well) 2px,
-            transparent 2px, transparent 7px
+            var(--bg-deep) 0, var(--bg-deep) 2px,
+            transparent 2px, transparent 8px
           ),
-          linear-gradient(to right, var(--ok), var(--ok));
+          linear-gradient(90deg, var(--ok), var(--ok));
       }
 
       .rt-prog-sub {
         display: flex;
         justify-content: space-between;
         gap: 6px;
-        font-size: 9.5px;
-        color: var(--ink-dim);
-        margin-top: 4px;
+        font-size: 11px;
+        font-variant-numeric: tabular-nums;
+        color: var(--ink-muted);
+        margin-top: 5px;
       }
       .rt-prog-msg {
-        font-size: 10px;
-        margin-top: 4px;
+        font-size: 11px;
+        margin-top: 5px;
         color: var(--ok);
         word-break: break-word;
       }
@@ -912,17 +990,18 @@
         color: var(--danger);
       }
       .rt-prog-hint {
-        margin-top: 4px;
-        font-size: 9.5px;
-        color: var(--accent-3);
+        margin-top: 5px;
+        font-size: 11px;
+        color: var(--accent-amber);
       }
       .rt-prog-hint button {
         background: none;
         border: none;
-        color: var(--accent-1);
+        color: var(--accent-cyan);
         text-decoration: underline;
         cursor: pointer;
-        font-size: 9.5px;
+        font-size: 11px;
+        font-weight: 600;
         padding: 0;
       }
 
@@ -948,7 +1027,9 @@
     }
     const style = document.createElement("style");
     style.setAttribute("data-retrotube-font", "1");
-    style.textContent = `@font-face { font-family: "RetroTubePixel"; src: url("${FONT_URL}") format("truetype"); font-display: swap; }`;
+    style.textContent =
+      `@font-face { font-family: "RetroTubeUI"; src: url("${UI_FONT_URL}") format("woff2"); font-weight: 300 700; font-display: swap; }\n` +
+      `@font-face { font-family: "RetroTubePixel"; src: url("${FONT_URL}") format("truetype"); font-display: swap; }`;
     (document.head || document.documentElement).appendChild(style);
     fontStyleEl = style;
   }
@@ -1752,7 +1833,7 @@
     entry.btnEl.classList.toggle("rt-hidden", !show);
     if (!show) return;
 
-    const btnSize = 30;
+    const btnSize = 32;
     const inset = 8;
     const minTop = Math.max(4, rect.top + inset);
     const maxTop = Math.max(minTop, rect.bottom - btnSize - inset);
@@ -1772,8 +1853,8 @@
     const stackEl = progressStacks.get(mediaId);
     if (!stackEl || !stackEl.isConnected) return;
 
-    const stackWidth = 268;
-    const stackHeight = stackEl.offsetHeight || 68;
+    const stackWidth = 280;
+    const stackHeight = stackEl.offsetHeight || 72;
 
     const entry = mediaId !== HEADLESS_ID ? trackedMedia.get(mediaId) : null;
     if (entry && entry.el && entry.el.isConnected) {
@@ -1819,8 +1900,8 @@
     }
 
     const aRect = anchor.getBoundingClientRect();
-    const ddWidth = dd.offsetWidth || 280;
-    const ddHeight = dd.offsetHeight || 260;
+    const ddWidth = dd.offsetWidth || 304;
+    const ddHeight = dd.offsetHeight || 280;
     const margin = 8;
 
     // Vertical: prefer below anchor; flip above if bottom clips
@@ -2064,6 +2145,64 @@
     return matched;
   }
 
+  function buildChipSelector(items, initialValue, onChange, { segmented = false } = {}) {
+    const wrap = document.createElement("div");
+    wrap.className = segmented ? "rt-seg-row" : "rt-chip-group";
+    const btnClass = segmented ? "rt-seg-btn" : "rt-chip-btn";
+    let currentValue = String(initialValue ?? (items[0]?.value ?? ""));
+    let currentLabel = items.find((i) => String(i.value) === currentValue)?.label || currentValue;
+
+    const render = (nextItems, nextVal) => {
+      wrap.innerHTML = "";
+      const list = nextItems || items;
+      if (nextVal != null) currentValue = String(nextVal);
+      let found = list.find((i) => String(i.value) === currentValue);
+      if (!found && list.length > 0) {
+        found = list[0];
+        currentValue = String(found.value);
+      }
+      currentLabel = found ? (found.fullLabel || found.label) : currentValue;
+
+      for (const item of list) {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = btnClass;
+        b.dataset.value = String(item.value);
+        b.textContent = item.label;
+        if (item.fullLabel) b.title = item.fullLabel;
+        const active = String(item.value) === currentValue;
+        b.classList.toggle("rt-active", active);
+        b.setAttribute("aria-pressed", String(active));
+        b.addEventListener("click", () => {
+          if (b.disabled) return;
+          currentValue = String(item.value);
+          currentLabel = item.fullLabel || item.label;
+          wrap.querySelectorAll("button").forEach((el) => {
+            const isAct = el.dataset.value === currentValue;
+            el.classList.toggle("rt-active", isAct);
+            el.setAttribute("aria-pressed", String(isAct));
+          });
+          if (onChange) onChange(currentValue, currentLabel);
+        });
+        wrap.appendChild(b);
+      }
+    };
+
+    render(items, currentValue);
+
+    return {
+      el: wrap,
+      getValue: () => currentValue,
+      getLabel: () => currentLabel,
+      setItems: (nextItems, nextVal) => render(nextItems, nextVal),
+      setDisabled: (disabled) => {
+        wrap.querySelectorAll("button").forEach((el) => {
+          el.disabled = !!disabled;
+        });
+      },
+    };
+  }
+
   function openDropdownFor(mediaId, anchorEl) {
     closeDropdown();
     if (!dropdownLayer) return;
@@ -2078,10 +2217,6 @@
     dd.className = "rt-dropdown";
     dd.addEventListener("click", (e) => e.stopPropagation());
     dd.addEventListener("mousedown", (e) => e.stopPropagation());
-
-    const scan = document.createElement("div");
-    scan.className = "rt-scanlines";
-    dd.appendChild(scan);
 
     const inner = document.createElement("div");
     inner.className = "rt-dd-inner";
@@ -2104,7 +2239,7 @@
     titleEl.title = resolved.titleHint;
     const statusEl = document.createElement("div");
     statusEl.className = "rt-dd-status";
-    statusEl.textContent = "READY";
+    statusEl.textContent = "Ready";
     titleWrap.appendChild(titleEl);
     titleWrap.appendChild(statusEl);
 
@@ -2131,7 +2266,7 @@
     streamWrap.className = "rt-stream-wrap rt-hidden";
     const streamLabel = document.createElement("label");
     streamLabel.className = "rt-field-label";
-    streamLabel.textContent = "DETECTED STREAM";
+    streamLabel.textContent = "Detected stream";
     const streamSelect = document.createElement("select");
     streamSelect.className = "rt-select";
     streamWrap.appendChild(streamLabel);
@@ -2143,9 +2278,9 @@
     tabsBar.className = "rt-tabs";
     const tabBtns = {};
     for (const [key, label] of [
-      ["video", "VIDEO"],
-      ["audio", "AUDIO"],
-      ["subs", "SUBS"],
+      ["video", "Video"],
+      ["audio", "Audio"],
+      ["subs", "Subs"],
     ]) {
       const b = document.createElement("button");
       b.type = "button";
@@ -2157,102 +2292,116 @@
     }
     inner.appendChild(tabsBar);
 
-    // VIDEO Panel
+    // VIDEO Panel (1-click chips)
     const videoPanel = document.createElement("div");
     videoPanel.className = "rt-panel";
 
-    const vqLabel = document.createElement("label");
+    const vqLabel = document.createElement("span");
     vqLabel.className = "rt-field-label";
-    vqLabel.textContent = "QUALITY";
-    const videoQualitySelect = document.createElement("select");
-    videoQualitySelect.className = "rt-select";
+    vqLabel.textContent = "Quality";
+    const videoQualityPicker = buildChipSelector(
+      [{ value: "best", label: "Best", fullLabel: "Best available" }],
+      "best",
+      null
+    );
 
-    const vfLabel = document.createElement("label");
+    const vfLabel = document.createElement("span");
     vfLabel.className = "rt-field-label";
-    vfLabel.textContent = "OUTPUT FORMAT";
-    const videoFormatSelect = document.createElement("select");
-    videoFormatSelect.className = "rt-select";
-    buildSelectOptions(videoFormatSelect, VIDEO_FORMATS, settings.defaultVideoFormat);
-
+    vfLabel.textContent = "Format";
     const downloadVideoBtn = document.createElement("button");
     downloadVideoBtn.type = "button";
     downloadVideoBtn.className = "rt-btn rt-primary";
-    const syncVideoBtnLabel = () => {
-      downloadVideoBtn.textContent = `⇩ DOWNLOAD ${(videoFormatSelect.value || "mp4").toUpperCase()}`;
+    const syncVideoBtnLabel = (fmt) => {
+      downloadVideoBtn.textContent = `Download ${(fmt || "mp4").toUpperCase()}`;
     };
-    syncVideoBtnLabel();
-    videoFormatSelect.addEventListener("change", syncVideoBtnLabel);
+    const videoFormatPicker = buildChipSelector(
+      VIDEO_FORMATS,
+      settings.defaultVideoFormat,
+      (val) => syncVideoBtnLabel(val),
+      { segmented: true }
+    );
+    syncVideoBtnLabel(videoFormatPicker.getValue());
 
     videoPanel.appendChild(vqLabel);
-    videoPanel.appendChild(videoQualitySelect);
+    videoPanel.appendChild(videoQualityPicker.el);
     videoPanel.appendChild(vfLabel);
-    videoPanel.appendChild(videoFormatSelect);
+    videoPanel.appendChild(videoFormatPicker.el);
     videoPanel.appendChild(downloadVideoBtn);
     inner.appendChild(videoPanel);
 
-    // AUDIO Panel
+    // AUDIO Panel (1-click chips)
     const audioPanel = document.createElement("div");
     audioPanel.className = "rt-panel";
 
-    const afLabel = document.createElement("label");
+    const afLabel = document.createElement("span");
     afLabel.className = "rt-field-label";
-    afLabel.textContent = "AUDIO FORMAT";
-    const audioFormatSelect = document.createElement("select");
-    audioFormatSelect.className = "rt-select";
-    buildSelectOptions(audioFormatSelect, AUDIO_FORMATS, settings.defaultAudioFormat);
-
-    const aqLabel = document.createElement("label");
+    afLabel.textContent = "Format";
+    const aqLabel = document.createElement("span");
     aqLabel.className = "rt-field-label";
-    aqLabel.textContent = "BITRATE";
-    const audioQualitySelect = document.createElement("select");
-    audioQualitySelect.className = "rt-select";
-    buildSelectOptions(audioQualitySelect, AUDIO_QUALITIES, settings.defaultAudioQuality);
+    aqLabel.textContent = "Bitrate";
+
+    const audioQualityPicker = buildChipSelector(
+      AUDIO_QUALITIES,
+      settings.defaultAudioQuality,
+      null
+    );
 
     const downloadAudioBtn = document.createElement("button");
     downloadAudioBtn.type = "button";
     downloadAudioBtn.className = "rt-btn rt-primary";
-    downloadAudioBtn.textContent = "⇩ DOWNLOAD AUDIO";
 
-    const syncAudioBitrateState = () => {
-      const isWav = audioFormatSelect.value === "wav";
-      audioQualitySelect.disabled = isWav;
+    const syncAudioState = (fmt) => {
+      const isWav = fmt === "wav";
+      audioQualityPicker.setDisabled(isWav);
+      aqLabel.textContent = isWav ? "Bitrate (Lossless WAV)" : "Bitrate";
+      downloadAudioBtn.textContent = `Download ${(fmt || "mp3").toUpperCase()}`;
     };
-    syncAudioBitrateState();
-    audioFormatSelect.addEventListener("change", syncAudioBitrateState);
+    const audioFormatPicker = buildChipSelector(
+      AUDIO_FORMATS,
+      settings.defaultAudioFormat,
+      (val) => syncAudioState(val),
+      { segmented: true }
+    );
+    syncAudioState(audioFormatPicker.getValue());
 
     audioPanel.appendChild(afLabel);
-    audioPanel.appendChild(audioFormatSelect);
+    audioPanel.appendChild(audioFormatPicker.el);
     audioPanel.appendChild(aqLabel);
-    audioPanel.appendChild(audioQualitySelect);
+    audioPanel.appendChild(audioQualityPicker.el);
     audioPanel.appendChild(downloadAudioBtn);
     inner.appendChild(audioPanel);
 
-    // SUBS Panel
+    // SUBS Panel (clean select for language list + segmented format)
     const subsPanel = document.createElement("div");
     subsPanel.className = "rt-panel";
 
     const slLabel = document.createElement("label");
     slLabel.className = "rt-field-label";
-    slLabel.textContent = "SUBTITLE TRACK";
+    slLabel.textContent = "Subtitle track";
     const subTrackSelect = document.createElement("select");
     subTrackSelect.className = "rt-select";
 
-    const sfLabel = document.createElement("label");
+    const sfLabel = document.createElement("span");
     sfLabel.className = "rt-field-label";
-    sfLabel.textContent = "SUBTITLE FORMAT";
-    const subFormatSelect = document.createElement("select");
-    subFormatSelect.className = "rt-select";
-    buildSelectOptions(subFormatSelect, SUB_FORMATS, settings.defaultSubFormat);
-
+    sfLabel.textContent = "Format";
     const downloadSubBtn = document.createElement("button");
     downloadSubBtn.type = "button";
     downloadSubBtn.className = "rt-btn rt-primary";
-    downloadSubBtn.textContent = "⇩ DOWNLOAD SUBS";
+    const syncSubBtnLabel = (fmt) => {
+      downloadSubBtn.textContent = `Download ${(fmt || "srt").toUpperCase()}`;
+    };
+    const subFormatPicker = buildChipSelector(
+      SUB_FORMATS,
+      settings.defaultSubFormat,
+      (val) => syncSubBtnLabel(val),
+      { segmented: true }
+    );
+    syncSubBtnLabel(subFormatPicker.getValue());
 
     subsPanel.appendChild(slLabel);
     subsPanel.appendChild(subTrackSelect);
     subsPanel.appendChild(sfLabel);
-    subsPanel.appendChild(subFormatSelect);
+    subsPanel.appendChild(subFormatPicker.el);
     subsPanel.appendChild(downloadSubBtn);
     inner.appendChild(subsPanel);
 
@@ -2268,7 +2417,7 @@
     const settingsBtn = document.createElement("button");
     settingsBtn.type = "button";
     settingsBtn.className = "rt-link-btn";
-    settingsBtn.textContent = "⚙ Settings";
+    settingsBtn.textContent = "Settings";
 
     footer.appendChild(hideSiteBtn);
     footer.appendChild(settingsBtn);
@@ -2293,14 +2442,14 @@
         videoPanel,
         audioPanel,
         subsPanel,
-        videoQualitySelect,
-        videoFormatSelect,
+        videoQualityPicker,
+        videoFormatPicker,
         downloadVideoBtn,
-        audioFormatSelect,
-        audioQualitySelect,
+        audioFormatPicker,
+        audioQualityPicker,
         downloadAudioBtn,
         subTrackSelect,
-        subFormatSelect,
+        subFormatPicker,
         downloadSubBtn,
       },
     };
@@ -2527,25 +2676,25 @@
           .sort((a, b) => b - a)
       : [];
 
-    const qualityOptions = [{ value: "best", label: "Best available" }];
+    const qualityOptions = [{ value: "best", label: "Best", fullLabel: "Best available" }];
     const seenH = new Set();
     for (const h of heights) {
       if (seenH.has(h)) continue;
       seenH.add(h);
+      const chipLbl = h >= 2160 ? "4K" : `${h}p`;
       const suffix = h >= 2160 ? " (4K)" : h >= 1440 ? " (2K)" : "";
-      qualityOptions.push({ value: String(h), label: `${h}p${suffix}` });
+      qualityOptions.push({ value: String(h), label: chipLbl, fullLabel: `${h}p${suffix}` });
     }
 
     let preferredQ = settings.defaultVideoQuality || "best";
     if (preferredQ !== "best" && heights.length > 0 && !seenH.has(Number(preferredQ))) {
-      // Pick closest height <= preferredQ, else fallback to "best"
       const targetNum = Number(preferredQ);
       const lower = heights.find((h) => h <= targetNum);
       preferredQ = lower ? String(lower) : "best";
     } else if (preferredQ !== "best" && heights.length === 0) {
       preferredQ = "best";
     }
-    buildSelectOptions(refs.videoQualitySelect, qualityOptions, preferredQ);
+    refs.videoQualityPicker.setItems(qualityOptions, preferredQ);
 
     // Auto-switch to AUDIO tab if probe confirmed audio-only and user hasn't clicked a tab yet
     if (
@@ -2590,9 +2739,9 @@
     let badgeLabel = "";
 
     if (tabKind === "video") {
-      const qVal = refs.videoQualitySelect.value || "best";
-      const qLabel = refs.videoQualitySelect.selectedOptions[0]?.textContent || "Best";
-      const vFmt = refs.videoFormatSelect.value || settings.defaultVideoFormat || "mp4";
+      const qVal = refs.videoQualityPicker.getValue() || "best";
+      const qLabel = refs.videoQualityPicker.getLabel() || "Best";
+      const vFmt = refs.videoFormatPicker.getValue() || settings.defaultVideoFormat || "mp4";
       badgeLabel = `VIDEO ${vFmt.toUpperCase()}`;
       payload = {
         cmd: "start_media_download",
@@ -2607,8 +2756,8 @@
         videoFormat: vFmt,
       };
     } else if (tabKind === "audio") {
-      const aFmt = refs.audioFormatSelect.value || settings.defaultAudioFormat || "mp3";
-      const aQual = refs.audioQualitySelect.value || settings.defaultAudioQuality || "best";
+      const aFmt = refs.audioFormatPicker.getValue() || settings.defaultAudioFormat || "mp3";
+      const aQual = refs.audioQualityPicker.getValue() || settings.defaultAudioQuality || "best";
       badgeLabel = `AUDIO ${aFmt.toUpperCase()}`;
       payload = {
         cmd: "start_media_download",
@@ -2625,7 +2774,7 @@
       const idx = Number(refs.subTrackSelect.value);
       const track = Number.isInteger(idx) ? subTracks[idx] : null;
       if (!track) return;
-      const sFmt = refs.subFormatSelect.value || settings.defaultSubFormat || "srt";
+      const sFmt = refs.subFormatPicker.getValue() || settings.defaultSubFormat || "srt";
       badgeLabel = `SUBS ${sFmt.toUpperCase()}`;
 
       if (track.downloadKind === "direct_subtitle") {

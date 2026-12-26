@@ -1,9 +1,10 @@
 /**
  * popup.js
  * ---------------------------------------------------------------------
- * Drives the popup UI. Talks only to background.js (never directly to
- * the native host) via chrome.runtime.sendMessage / onMessage, so the
- * download keeps running even if the popup is closed mid-transfer.
+ * Drives the redesigned Neo-Retro Arcade popup UI. Talks only to
+ * background.js (never directly to the native host) via
+ * chrome.runtime.sendMessage / onMessage, so downloads keep running
+ * even if the popup is closed mid-transfer.
  * ---------------------------------------------------------------------
  */
 
@@ -12,59 +13,109 @@ const { DEFAULT_SETTINGS, normalizeSettings } = globalThis.RetroTubeSettings;
 const $ = (sel) => document.querySelector(sel);
 
 const els = {
-  crtFrame: $("#crtFrame"),
+  arcadeShell: $("#arcadeShell"),
   refreshBtn: $("#refreshBtn"),
   settingsBtn: $("#settingsBtn"),
+  connPill: $("#connPill"),
   connLed: $("#connLed"),
+  connText: $("#connText"),
+  offlineBanner: $("#offlineBanner"),
+  helpBtn: $("#helpBtn"),
   themeToggle: $("#themeToggle"),
+
   thumb: $("#thumb"),
   thumbPlaceholder: $("#thumbPlaceholder"),
+  videoDuration: $("#videoDuration"),
   videoTitle: $("#videoTitle"),
   videoMeta: $("#videoMeta"),
-  tabs: document.querySelectorAll(".tab-btn"),
-  panels: document.querySelectorAll(".panel"),
-  videoQuality: $("#videoQuality"),
-  videoFormat: $("#videoFormat"),
+
+  tabs: Array.from(document.querySelectorAll(".tab-btn")),
+  panels: Array.from(document.querySelectorAll(".panel")),
+  playlistDot: $("#playlistDot"),
+
+  // Video controls
+  videoQualityChips: $("#videoQualityChips"),
+  videoQualityHint: $("#videoQualityHint"),
+  videoFormatGroup: $("#videoFormatGroup"),
   downloadVideoBtn: $("#downloadVideoBtn"),
-  audioFormat: $("#audioFormat"),
-  audioQuality: $("#audioQuality"),
+  downloadVideoLabel: $("#downloadVideoLabel"),
+
+  // Audio controls
+  audioFormatGroup: $("#audioFormatGroup"),
+  audioQualityChips: $("#audioQualityChips"),
+  audioWavHint: $("#audioWavHint"),
   downloadAudioBtn: $("#downloadAudioBtn"),
+  downloadAudioLabel: $("#downloadAudioLabel"),
+
+  // Subtitle controls
   subLang: $("#subLang"),
-  subFormat: $("#subFormat"),
+  subFormatGroup: $("#subFormatGroup"),
   downloadSubBtn: $("#downloadSubBtn"),
+  downloadSubLabel: $("#downloadSubLabel"),
+
+  // Playlist controls
+  playlistInfo: $("#playlistInfo"),
+  playlistTitle: $("#playlistTitle"),
+  playlistMeta: $("#playlistMeta"),
+  playlistEntryList: $("#playlistEntryList"),
+  playlistNone: $("#playlistNone"),
+  playlistTypeGroup: $("#playlistTypeGroup"),
+  cooldownInput: $("#cooldownInput"),
+  cooldownDec: $("#cooldownDec"),
+  cooldownInc: $("#cooldownInc"),
+  playlistVideoOpts: $("#playlistVideoOpts"),
+  playlistVideoQualityChips: $("#playlistVideoQualityChips"),
+  playlistAudioOpts: $("#playlistAudioOpts"),
+  playlistAudioFormatGroup: $("#playlistAudioFormatGroup"),
+  playlistAudioQualityChips: $("#playlistAudioQualityChips"),
+  playlistWavHint: $("#playlistWavHint"),
+  playlistSubsOpts: $("#playlistSubsOpts"),
+  playlistSubLang: $("#playlistSubLang"),
+  playlistSubFormatGroup: $("#playlistSubFormatGroup"),
+  downloadPlaylistBtn: $("#downloadPlaylistBtn"),
+  stopPlaylistBtn: $("#stopPlaylistBtn"),
+
+  // Jobs & progress
   activeJobsSection: $("#activeJobsSection"),
   activeJobsTitle: $("#activeJobsTitle"),
   activeJobsList: $("#activeJobsList"),
   progressSection: $("#progressSection"),
+  playlistProgressLabel: $("#playlistProgressLabel"),
+  playlistProgressText: $("#playlistProgressText"),
   progressStage: $("#progressStage"),
   progressPct: $("#progressPct"),
   segmentFill: $("#segmentFill"),
   progressSpeed: $("#progressSpeed"),
   progressEta: $("#progressEta"),
   stopBtn: $("#stopBtn"),
-  consoleLog: $("#consoleLog"),
-  helpBtn: $("#helpBtn"),
 
-  // Playlist elements
-  playlistInfo: $("#playlistInfo"),
-  playlistTitle: $("#playlistTitle"),
-  playlistMeta: $("#playlistMeta"),
-  playlistEntryList: $("#playlistEntryList"),
-  playlistNone: $("#playlistNone"),
-  cooldownInput: $("#cooldownInput"),
-  playlistDownloadType: $("#playlistDownloadType"),
-  playlistVideoQuality: $("#playlistVideoQuality"),
-  playlistAudioFormat: $("#playlistAudioFormat"),
-  playlistAudioQuality: $("#playlistAudioQuality"),
-  playlistVideoOpts: $("#playlistVideoOpts"),
-  playlistAudioOpts: $("#playlistAudioOpts"),
-  playlistSubsOpts: $("#playlistSubsOpts"),
-  playlistSubLang: $("#playlistSubLang"),
-  playlistSubFormat: $("#playlistSubFormat"),
-  downloadPlaylistBtn: $("#downloadPlaylistBtn"),
-  stopPlaylistBtn: $("#stopPlaylistBtn"),
-  playlistProgressLabel: $("#playlistProgressLabel"),
-  playlistProgressText: $("#playlistProgressText"),
+  // Collapsible Console Log
+  consoleDrawer: $("#consoleDrawer"),
+  consoleToggleBtn: $("#consoleToggleBtn"),
+  consoleErrDot: $("#consoleErrDot"),
+  consolePreview: $("#consolePreview"),
+  consoleLogWrap: $("#consoleLogWrap"),
+  consoleLog: $("#consoleLog"),
+};
+
+/* ------------------------------------------------------------------ */
+/* UI selection state                                                  */
+/* ------------------------------------------------------------------ */
+const uiState = {
+  videoHeight: null,
+  videoHeightLabel: "",
+  videoFormat: "mp4",
+  audioFormat: "mp3",
+  audioQuality: "best",
+  subFormat: "srt",
+  playlistType: "video",
+  playlistVideoHeight: null,
+  playlistVideoHeightLabel: "",
+  playlistAudioFormat: "mp3",
+  playlistAudioQuality: "best",
+  playlistSubFormat: "srt",
+  logOpen: false,
+  connected: false,
 };
 
 let currentUrl = null;
@@ -87,6 +138,98 @@ const YOUTUBE_HOSTS = new Set([
   "youtu.be",
 ]);
 
+let playlistState = {
+  detected: false,
+  info: null,
+  entries: [],
+  running: false,
+  currentIndex: -1,
+  completedCount: 0,
+};
+
+/* ------------------------------------------------------------------ */
+/* Reusable Segmented & Chip Group Helpers                             */
+/* ------------------------------------------------------------------ */
+function setGroupValue(container, value) {
+  if (!container) return;
+  const btns = container.querySelectorAll("button[data-value]");
+  btns.forEach((btn) => {
+    const active = btn.dataset.value === String(value);
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-pressed", String(active));
+  });
+}
+
+function bindStaticGroup(container, onSelect) {
+  if (!container) return;
+  container.addEventListener("click", (e) => {
+    const btn = e.target.closest("button[data-value]");
+    if (!btn || btn.disabled) return;
+    const val = btn.dataset.value;
+    setGroupValue(container, val);
+    onSelect(val);
+  });
+}
+
+function formatHeightChipLabel(h) {
+  if (h >= 2160) return "4K";
+  if (h >= 1440) return "1440p";
+  return `${h}p`;
+}
+
+function formatHeightFullLabel(h) {
+  return `${h}p${h >= 2160 ? " (4K)" : h >= 1440 ? " (2K)" : ""}`;
+}
+
+function renderQualityChips(container, heights, selectedHeight, onSelect, emptyText) {
+  container.innerHTML = "";
+  if (!heights || heights.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "chip-empty";
+    empty.textContent = emptyText;
+    container.appendChild(empty);
+    return;
+  }
+
+  for (const h of heights) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "chip-btn";
+    btn.dataset.value = String(h);
+    btn.textContent = formatHeightChipLabel(h);
+    btn.title = formatHeightFullLabel(h);
+    const active = Number(selectedHeight) === h;
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-pressed", String(active));
+    btn.addEventListener("click", () => {
+      setGroupValue(container, String(h));
+      onSelect(h, formatHeightFullLabel(h));
+    });
+    container.appendChild(btn);
+  }
+}
+
+function pickPreferredHeight(heights, pref) {
+  if (!heights || heights.length === 0) return null;
+  if (!pref || pref === "best") return heights[0];
+  const target = Number(pref);
+  if (!Number.isFinite(target)) return heights[0];
+  const exact = heights.find((h) => h === target);
+  if (exact != null) return exact;
+  const atOrBelow = heights.find((h) => h <= target);
+  return atOrBelow != null ? atOrBelow : heights[heights.length - 1];
+}
+
+function setChipGroupDisabled(container, disabled) {
+  if (!container) return;
+  container.querySelectorAll("button[data-value]").forEach((btn) => {
+    btn.disabled = disabled;
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* URL / Refresh helpers                                               */
+/* ------------------------------------------------------------------ */
 function normalizeCacheUrl(rawUrl) {
   if (!rawUrl || typeof rawUrl !== "string") return "";
   try {
@@ -122,37 +265,38 @@ function updateRefreshButton() {
 
 function resetProbeDisplay() {
   lastInfo = null;
+  uiState.videoHeight = null;
+  uiState.videoHeightLabel = "";
+  uiState.playlistVideoHeight = null;
+  uiState.playlistVideoHeightLabel = "";
+
   els.thumb.classList.add("hidden");
   els.thumb.removeAttribute("src");
   els.thumbPlaceholder.classList.remove("hidden");
+  els.videoDuration.classList.add("hidden");
+  els.videoDuration.textContent = "";
   els.videoTitle.textContent = "Probing current tab with yt-dlp…";
   els.videoMeta.textContent = "—";
+  els.videoQualityHint.textContent = "";
 
-  els.videoQuality.innerHTML = '<option value="">Probing video…</option>';
+  renderQualityChips(els.videoQualityChips, [], null, () => {}, "Probing video streams…");
+  renderQualityChips(els.playlistVideoQualityChips, [], null, () => {}, "Probe a single video first…");
+
   els.subLang.innerHTML = '<option value="">Probing video…</option>';
-  els.playlistVideoQuality.innerHTML = '<option value="">Probe a single video first…</option>';
   els.playlistSubLang.innerHTML = '<option value="">Probe a single video first…</option>';
 
   playlistState.detected = false;
   playlistState.info = null;
   playlistState.entries = [];
+  els.playlistDot.classList.add("hidden");
   els.playlistInfo.classList.add("hidden");
   els.playlistEntryList.classList.add("hidden");
   els.playlistEntryList.innerHTML = "";
   els.playlistNone.classList.remove("hidden");
-  els.playlistNone.innerHTML = "Probing playlist…";
+  els.playlistNone.textContent = "Probing playlist…";
 
   setJobInFlight(jobInFlight);
 }
-
-let playlistState = {
-  detected: false,
-  info: null,          // {title, video_count, uploader}
-  entries: [],          // [{title, url, duration_string, id}]
-  running: false,
-  currentIndex: -1,
-  completedCount: 0,
-};
 
 /* ------------------------------------------------------------------ */
 /* Settings & Theme                                                    */
@@ -167,40 +311,41 @@ function resolveThemeIsLight(settingsTheme, storedTheme) {
   return !systemDarkQuery.matches;
 }
 
-function updateVideoButtonLabel() {
-  const fmt = (els.videoFormat.value || "mp4").toUpperCase();
-  els.downloadVideoBtn.textContent = `\u21e9 DOWNLOAD ${fmt}`;
+function updateActionLabels() {
+  els.downloadVideoLabel.textContent = `Download ${(uiState.videoFormat || "mp4").toUpperCase()}`;
+  els.downloadAudioLabel.textContent = `Download ${(uiState.audioFormat || "mp3").toUpperCase()}`;
+  els.downloadSubLabel.textContent = `Download ${(uiState.subFormat || "srt").toUpperCase()} Subtitles`;
+}
+
+function syncAudioWavState() {
+  const isWav = uiState.audioFormat === "wav";
+  els.audioWavHint.classList.toggle("hidden", !isWav);
+  setChipGroupDisabled(els.audioQualityChips, isWav);
+
+  const isPlWav = uiState.playlistAudioFormat === "wav";
+  els.playlistWavHint.classList.toggle("hidden", !isPlWav);
+  setChipGroupDisabled(els.playlistAudioQualityChips, isPlWav);
 }
 
 function applySettingsDefaults(settings) {
-  els.videoFormat.value = settings.defaultVideoFormat;
-  updateVideoButtonLabel();
-  els.audioFormat.value = settings.defaultAudioFormat;
-  els.audioQuality.value = settings.defaultAudioQuality;
-  els.subFormat.value = settings.defaultSubFormat;
-  els.playlistAudioFormat.value = settings.defaultAudioFormat;
-  els.playlistAudioQuality.value = settings.defaultAudioQuality;
-  els.playlistSubFormat.value = settings.defaultSubFormat;
-}
+  uiState.videoFormat = settings.defaultVideoFormat;
+  uiState.audioFormat = settings.defaultAudioFormat;
+  uiState.audioQuality = settings.defaultAudioQuality;
+  uiState.subFormat = settings.defaultSubFormat;
+  uiState.playlistAudioFormat = settings.defaultAudioFormat;
+  uiState.playlistAudioQuality = settings.defaultAudioQuality;
+  uiState.playlistSubFormat = settings.defaultSubFormat;
 
-function selectPreferredVideoHeight(selectEl, heights, pref) {
-  if (!heights || heights.length === 0) return;
-  if (!pref || pref === "best") {
-    selectEl.value = String(heights[0]);
-    return;
-  }
-  const target = Number(pref);
-  if (!Number.isFinite(target)) {
-    selectEl.value = String(heights[0]);
-    return;
-  }
-  const exact = heights.find((h) => h === target);
-  if (exact != null) {
-    selectEl.value = String(exact);
-    return;
-  }
-  const atOrBelow = heights.find((h) => h <= target);
-  selectEl.value = String(atOrBelow != null ? atOrBelow : heights[heights.length - 1]);
+  setGroupValue(els.videoFormatGroup, uiState.videoFormat);
+  setGroupValue(els.audioFormatGroup, uiState.audioFormat);
+  setGroupValue(els.audioQualityChips, uiState.audioQuality);
+  setGroupValue(els.subFormatGroup, uiState.subFormat);
+  setGroupValue(els.playlistAudioFormatGroup, uiState.playlistAudioFormat);
+  setGroupValue(els.playlistAudioQualityChips, uiState.playlistAudioQuality);
+  setGroupValue(els.playlistSubFormatGroup, uiState.playlistSubFormat);
+
+  syncAudioWavState();
+  updateActionLabels();
 }
 
 async function initTheme() {
@@ -246,8 +391,6 @@ els.settingsBtn.addEventListener("click", () => {
   chrome.runtime.openOptionsPage();
 });
 
-els.videoFormat.addEventListener("change", updateVideoButtonLabel);
-
 chrome.storage.onChanged.addListener((changes, areaName) => {
   if (areaName !== "local") return;
   if (changes.retrotubeSettings) {
@@ -258,8 +401,13 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
       applySettingsDefaults(currentSettings);
       if (lastInfo && Array.isArray(lastInfo.video_heights) && lastInfo.video_heights.length > 0) {
         const heights = lastInfo.video_heights.slice().sort((a, b) => b - a);
-        selectPreferredVideoHeight(els.videoQuality, heights, currentSettings.defaultVideoQuality);
-        selectPreferredVideoHeight(els.playlistVideoQuality, heights, currentSettings.defaultVideoQuality);
+        const preferred = pickPreferredHeight(heights, currentSettings.defaultVideoQuality);
+        uiState.videoHeight = preferred;
+        uiState.videoHeightLabel = preferred ? formatHeightFullLabel(preferred) : "";
+        uiState.playlistVideoHeight = preferred;
+        uiState.playlistVideoHeightLabel = uiState.videoHeightLabel;
+        setGroupValue(els.videoQualityChips, String(preferred));
+        setGroupValue(els.playlistVideoQualityChips, String(preferred));
       }
     }
     return;
@@ -273,68 +421,118 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
 });
 
 /* ------------------------------------------------------------------ */
-/* Console log                                                         */
+/* Bind 1-Click Segmented Controls & Chip Groups                       */
 /* ------------------------------------------------------------------ */
+bindStaticGroup(els.videoFormatGroup, (val) => {
+  uiState.videoFormat = val;
+  updateActionLabels();
+});
+
+bindStaticGroup(els.audioFormatGroup, (val) => {
+  uiState.audioFormat = val;
+  syncAudioWavState();
+  updateActionLabels();
+});
+
+bindStaticGroup(els.audioQualityChips, (val) => {
+  uiState.audioQuality = val;
+});
+
+bindStaticGroup(els.subFormatGroup, (val) => {
+  uiState.subFormat = val;
+  updateActionLabels();
+});
+
+bindStaticGroup(els.playlistTypeGroup, (val) => {
+  uiState.playlistType = val;
+  els.playlistVideoOpts.classList.toggle("hidden", val !== "video");
+  els.playlistAudioOpts.classList.toggle("hidden", val !== "audio");
+  els.playlistSubsOpts.classList.toggle("hidden", val !== "subtitles");
+});
+
+bindStaticGroup(els.playlistAudioFormatGroup, (val) => {
+  uiState.playlistAudioFormat = val;
+  syncAudioWavState();
+});
+
+bindStaticGroup(els.playlistAudioQualityChips, (val) => {
+  uiState.playlistAudioQuality = val;
+});
+
+bindStaticGroup(els.playlistSubFormatGroup, (val) => {
+  uiState.playlistSubFormat = val;
+});
+
+/* Cooldown Stepper */
+function setCooldownValue(next) {
+  const clamped = Math.max(0, Math.min(300, Math.round(next)));
+  els.cooldownInput.value = String(clamped);
+}
+els.cooldownDec.addEventListener("click", () => {
+  const cur = parseInt(els.cooldownInput.value, 10);
+  setCooldownValue((Number.isFinite(cur) ? cur : 5) - 1);
+});
+els.cooldownInc.addEventListener("click", () => {
+  const cur = parseInt(els.cooldownInput.value, 10);
+  setCooldownValue((Number.isFinite(cur) ? cur : 5) + 1);
+});
+
+/* ------------------------------------------------------------------ */
+/* Collapsible Console Log                                             */
+/* ------------------------------------------------------------------ */
+function setConsoleOpen(open) {
+  uiState.logOpen = !!open;
+  els.consoleDrawer.classList.toggle("open", uiState.logOpen);
+  els.consoleToggleBtn.setAttribute("aria-expanded", String(uiState.logOpen));
+  els.consoleLogWrap.classList.toggle("hidden", !uiState.logOpen);
+  if (uiState.logOpen) {
+    els.consoleErrDot.classList.add("hidden");
+    els.consoleLog.scrollTop = els.consoleLog.scrollHeight;
+  }
+}
+
+els.consoleToggleBtn.addEventListener("click", () => {
+  setConsoleOpen(!uiState.logOpen);
+});
+
+function updateConsolePreview(rawLine) {
+  if (!rawLine) return;
+  const cleaned = String(rawLine).replace(/^\[[^\]]+\]\s*/, "").trim();
+  els.consolePreview.textContent = cleaned || "Ready";
+}
+
 function renderLog(lines) {
   els.consoleLog.innerHTML = "";
-  for (const line of lines.slice(-60)) {
+  const slice = lines.slice(-60);
+  for (const line of slice) {
     const div = document.createElement("div");
     if (/error/i.test(line)) div.className = "err";
     div.textContent = line;
     els.consoleLog.appendChild(div);
   }
+  if (slice.length > 0) {
+    updateConsolePreview(slice[slice.length - 1]);
+  }
   els.consoleLog.scrollTop = els.consoleLog.scrollHeight;
 }
 
 function appendLog(line) {
+  const isErr = /error/i.test(line);
+  const full = `[${new Date().toLocaleTimeString()}] ${line}`;
   const div = document.createElement("div");
-  if (/error/i.test(line)) div.className = "err";
-  div.textContent = `[${new Date().toLocaleTimeString()}] ${line}`;
+  if (isErr) div.className = "err";
+  div.textContent = full;
   els.consoleLog.appendChild(div);
   els.consoleLog.scrollTop = els.consoleLog.scrollHeight;
+  updateConsolePreview(line);
+  if (isErr && !uiState.logOpen) {
+    els.consoleErrDot.classList.remove("hidden");
+  }
 }
 
 /* ------------------------------------------------------------------ */
-/* Tabs                                                                 */
+/* Tabs & Keyboard Navigation                                          */
 /* ------------------------------------------------------------------ */
-els.tabs.forEach((btn) => {
-  btn.addEventListener("click", () => {
-    els.tabs.forEach((b) => {
-      b.classList.toggle("active", b === btn);
-      b.setAttribute("aria-selected", String(b === btn));
-    });
-    const target = btn.dataset.tab;
-    els.panels.forEach((p) => p.classList.toggle("hidden", p.dataset.panel !== target));
-  });
-});
-
-/* ------------------------------------------------------------------ */
-/* Connection status                                                   */
-/* ------------------------------------------------------------------ */
-function setConnected(connected) {
-  els.connLed.classList.toggle("led-on", connected);
-  els.connLed.classList.toggle("led-off", !connected);
-  els.connLed.title = connected
-    ? "Bridge status: connected"
-    : "Bridge status: not connected — click 'Setup help' below";
-}
-
-/* ------------------------------------------------------------------ */
-/* Video info / quality population                                     */
-/* ------------------------------------------------------------------ */
-function humanSize(bytes) {
-  if (!bytes) return "";
-  const units = ["B", "KB", "MB", "GB"];
-  let i = 0;
-  let n = bytes;
-  while (n >= 1024 && i < units.length - 1) { n /= 1024; i++; }
-  return `${n.toFixed(1)}${units[i]}`;
-}
-
-/* ------------------------------------------------------------------ */
-/* Playlist helpers                                                    */
-/* ------------------------------------------------------------------ */
-
 function switchToTab(tabName) {
   els.tabs.forEach((b) => {
     const match = b.dataset.tab === tabName;
@@ -344,6 +542,44 @@ function switchToTab(tabName) {
   els.panels.forEach((p) => p.classList.toggle("hidden", p.dataset.panel !== tabName));
 }
 
+els.tabs.forEach((btn, idx) => {
+  btn.addEventListener("click", () => switchToTab(btn.dataset.tab));
+  btn.addEventListener("keydown", (e) => {
+    if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
+    e.preventDefault();
+    const dir = e.key === "ArrowRight" ? 1 : -1;
+    const nextIdx = (idx + dir + els.tabs.length) % els.tabs.length;
+    els.tabs[nextIdx].focus();
+    switchToTab(els.tabs[nextIdx].dataset.tab);
+  });
+});
+
+/* ------------------------------------------------------------------ */
+/* Connection status                                                   */
+/* ------------------------------------------------------------------ */
+function openSetupHelp() {
+  chrome.tabs.create({ url: chrome.runtime.getURL("help.html") });
+}
+
+function setConnected(connected) {
+  uiState.connected = !!connected;
+  els.connPill.classList.toggle("online", uiState.connected);
+  els.connPill.classList.toggle("offline", !uiState.connected);
+  els.connText.textContent = uiState.connected ? "Online" : "Offline";
+  els.connPill.title = uiState.connected
+    ? "Native bridge connected"
+    : "Native bridge not detected — click for setup help";
+  els.offlineBanner.classList.toggle("hidden", uiState.connected);
+}
+
+els.connPill.addEventListener("click", () => {
+  if (!uiState.connected) openSetupHelp();
+});
+els.helpBtn.addEventListener("click", openSetupHelp);
+
+/* ------------------------------------------------------------------ */
+/* Playlist helpers                                                    */
+/* ------------------------------------------------------------------ */
 function renderPlaylistInfo(info) {
   if (!info) return;
   playlistState.info = info;
@@ -366,11 +602,14 @@ function renderPlaylistEntries(entries) {
   els.playlistNone.classList.add("hidden");
 
   if (!entries || entries.length === 0) {
+    els.playlistDot.classList.add("hidden");
     els.playlistNone.classList.remove("hidden");
-    els.playlistNone.innerHTML = "No videos found<br>in this playlist";
+    els.playlistNone.textContent = "No videos found in this playlist.";
     els.downloadPlaylistBtn.disabled = true;
     return;
   }
+
+  els.playlistDot.classList.remove("hidden");
 
   entries.forEach((entry, i) => {
     const div = document.createElement("div");
@@ -415,14 +654,12 @@ function updatePlaylistEntryStates(currentIndex, completedCount) {
 
 function showPlaylistProgress(data) {
   const { currentIndex, completedCount, totalCount, status } = data;
-
   playlistState.running = (status !== "finished" && status !== "stopped");
   playlistState.currentIndex = currentIndex;
   playlistState.completedCount = completedCount;
 
   els.playlistProgressLabel.classList.remove("hidden");
-  els.playlistProgressText.textContent =
-    `PLAYLIST: ${completedCount}/${totalCount} done`;
+  els.playlistProgressText.textContent = `Playlist queue: ${completedCount} / ${totalCount} complete`;
 
   updatePlaylistEntryStates(currentIndex, completedCount);
 
@@ -435,7 +672,6 @@ function hidePlaylistProgress() {
   els.playlistProgressLabel.classList.add("hidden");
   els.downloadPlaylistBtn.classList.remove("hidden");
   els.stopPlaylistBtn.classList.add("hidden");
-
   const items = els.playlistEntryList.querySelectorAll(".playlist-entry");
   items.forEach((item) => item.classList.remove("entry-done", "entry-current"));
 }
@@ -443,15 +679,24 @@ function hidePlaylistProgress() {
 /* ------------------------------------------------------------------ */
 /* Video info / quality population                                     */
 /* ------------------------------------------------------------------ */
-
 function renderInfo(info) {
   lastInfo = info;
 
   els.videoTitle.textContent = info.title || currentUrl;
-  const bits = [];
-  if (info.duration_string) bits.push(info.duration_string);
-  if (info.extractor) bits.push(info.extractor);
-  els.videoMeta.textContent = bits.join(" · ") || "—";
+
+  if (info.duration_string) {
+    els.videoDuration.textContent = info.duration_string;
+    els.videoDuration.classList.remove("hidden");
+  } else {
+    els.videoDuration.classList.add("hidden");
+  }
+
+  const heights = (info.video_heights || []).slice().sort((a, b) => b - a);
+  const metaBits = [];
+  if (info.extractor) metaBits.push(info.extractor);
+  if (heights.length > 0) metaBits.push(`Up to ${formatHeightChipLabel(heights[0])}`);
+  else if (info.duration_string) metaBits.push(info.duration_string);
+  els.videoMeta.textContent = metaBits.join(" · ") || "—";
 
   if (info.thumbnail) {
     els.thumb.src = info.thumbnail;
@@ -462,44 +707,39 @@ function renderInfo(info) {
     els.thumbPlaceholder.classList.remove("hidden");
   }
 
-  // --- video qualities (main video tab) ---
-  els.videoQuality.innerHTML = "";
-  const heights = (info.video_heights || []).slice().sort((a, b) => b - a);
-  if (heights.length === 0) {
-    const opt = document.createElement("option");
-    opt.value = "";
-    opt.textContent = "No video streams found";
-    els.videoQuality.appendChild(opt);
-    els.downloadVideoBtn.disabled = true;
-  } else {
-    for (const h of heights) {
-      const opt = document.createElement("option");
-      opt.value = String(h);
-      opt.textContent = `${h}p${h >= 2160 ? " (4K)" : h >= 1440 ? " (2K)" : ""}`;
-      els.videoQuality.appendChild(opt);
-    }
-    selectPreferredVideoHeight(els.videoQuality, heights, currentSettings.defaultVideoQuality);
-    els.downloadVideoBtn.disabled = false;
-  }
+  // Video qualities (main + playlist chips)
+  const preferred = pickPreferredHeight(heights, currentSettings.defaultVideoQuality);
+  uiState.videoHeight = preferred;
+  uiState.videoHeightLabel = preferred ? formatHeightFullLabel(preferred) : "";
+  uiState.playlistVideoHeight = preferred;
+  uiState.playlistVideoHeightLabel = uiState.videoHeightLabel;
+  els.videoQualityHint.textContent = heights.length > 0 ? `${heights.length} streams` : "";
 
-  // --- playlist video quality (mirrors main tab) ---
-  els.playlistVideoQuality.innerHTML = "";
-  if (heights.length === 0) {
-    const opt = document.createElement("option");
-    opt.value = "";
-    opt.textContent = "No video streams found";
-    els.playlistVideoQuality.appendChild(opt);
-  } else {
-    for (const h of heights) {
-      const opt = document.createElement("option");
-      opt.value = String(h);
-      opt.textContent = `${h}p${h >= 2160 ? " (4K)" : h >= 1440 ? " (2K)" : ""}`;
-      els.playlistVideoQuality.appendChild(opt);
-    }
-    selectPreferredVideoHeight(els.playlistVideoQuality, heights, currentSettings.defaultVideoQuality);
-  }
+  renderQualityChips(
+    els.videoQualityChips,
+    heights,
+    uiState.videoHeight,
+    (h, label) => {
+      uiState.videoHeight = h;
+      uiState.videoHeightLabel = label;
+    },
+    "No video streams found"
+  );
 
-  // --- subtitle languages ---
+  renderQualityChips(
+    els.playlistVideoQualityChips,
+    heights,
+    uiState.playlistVideoHeight,
+    (h, label) => {
+      uiState.playlistVideoHeight = h;
+      uiState.playlistVideoHeightLabel = label;
+    },
+    "No video streams found"
+  );
+
+  els.downloadVideoBtn.disabled = heights.length === 0;
+
+  // Subtitle languages
   els.subLang.innerHTML = "";
   const subs = info.subtitles || [];
   if (subs.length === 0) {
@@ -518,9 +758,7 @@ function renderInfo(info) {
     els.downloadSubBtn.disabled = false;
   }
 
-  // playlist subtitle languages (mirrors the single-video probe;
-  // entries themselves are flat-probed and carry no per-item sub list, so
-  // we reuse the language list from the current tab's single video)
+  // Playlist subtitle languages
   els.playlistSubLang.innerHTML = "";
   if (subs.length === 0) {
     const opt = document.createElement("option");
@@ -530,8 +768,6 @@ function renderInfo(info) {
   } else {
     for (const s of subs) {
       const opt = document.createElement("option");
-      // Carry both the bare code and auto flag so the background can
-      // resolve "auto if no manual" against each entry.
       opt.value = JSON.stringify({ lang: s.lang, auto: s.auto });
       opt.textContent = `${s.name}${s.auto ? " (auto)" : ""}`;
       els.playlistSubLang.appendChild(opt);
@@ -542,7 +778,7 @@ function renderInfo(info) {
 }
 
 /* ------------------------------------------------------------------ */
-/* Progress                                                             */
+/* Progress                                                            */
 /* ------------------------------------------------------------------ */
 function setJobInFlight(inFlight) {
   jobInFlight = inFlight;
@@ -551,7 +787,6 @@ function setJobInFlight(inFlight) {
   els.downloadSubBtn.disabled = inFlight || !lastInfo || (lastInfo.subtitles || []).length === 0;
   els.stopBtn.disabled = !inFlight;
 
-  // Playlist buttons
   const canPlaylistDownload = playlistState.detected && playlistState.entries.length > 0;
   els.downloadPlaylistBtn.disabled = inFlight || !canPlaylistDownload;
   if (!inFlight) currentJobId = null;
@@ -564,25 +799,26 @@ function formatEta(seconds) {
   const h = Math.floor(total / 3600);
   const m = Math.floor((total % 3600) / 60);
   const s = total % 60;
-  if (h > 0) {
-    return `${h}h ${String(m).padStart(2, "0")}m ${String(s).padStart(2, "0")}s`;
-  }
-  if (m > 0) {
-    return `${m}m ${String(s).padStart(2, "0")}s`;
-  }
+  if (h > 0) return `${h}h ${String(m).padStart(2, "0")}m ${String(s).padStart(2, "0")}s`;
+  if (m > 0) return `${m}m ${String(s).padStart(2, "0")}s`;
   return `${s}s`;
+}
+
+function formatStageLabel(raw) {
+  const s = String(raw || "working").trim().toLowerCase();
+  return s.charAt(0).toUpperCase() + s.slice(1);
 }
 
 function renderProgress(p) {
   els.progressSection.classList.remove("hidden");
   const stopping = p.stage === "stopping";
   const pct = typeof p.percent === "number" ? Math.max(0, Math.min(100, p.percent)) : null;
-  els.progressStage.textContent = stopping ? "STOPPING…" : (p.stage || p.status || "working").toUpperCase();
+  els.progressStage.textContent = stopping ? "Stopping…" : formatStageLabel(p.stage || p.status || "downloading");
   if (pct != null) {
     els.progressPct.textContent = `${pct.toFixed(1)}%`;
     els.segmentFill.style.width = `${pct}%`;
   }
-  els.progressSpeed.textContent = !stopping && p.speed ? `SPD ${p.speed}` : "";
+  els.progressSpeed.textContent = !stopping && p.speed ? p.speed : "";
   const etaText = !stopping ? formatEta(p.eta) : "";
   els.progressEta.textContent = etaText ? `ETA ${etaText}` : "";
 }
@@ -626,9 +862,7 @@ function syncActiveJobsMap(activeJobs) {
     upsertActiveJobFromState(job);
   }
   for (const id of Array.from(activeJobsMap.keys())) {
-    if (!nextIds.has(id)) {
-      activeJobsMap.delete(id);
-    }
+    if (!nextIds.has(id)) activeJobsMap.delete(id);
   }
 }
 
@@ -651,9 +885,7 @@ function upsertActiveJobFromProgress(data) {
   if (!data || !data.id) return;
   const metaFromBroadcast =
     data.activeJobs && !Array.isArray(data.activeJobs) ? data.activeJobs[data.id] : null;
-  if (metaFromBroadcast) {
-    upsertActiveJobFromState(metaFromBroadcast);
-  }
+  if (metaFromBroadcast) upsertActiveJobFromState(metaFromBroadcast);
   const existing = activeJobsMap.get(data.id) || {
     id: data.id,
     kind: data.kind || "",
@@ -688,8 +920,8 @@ function renderActiveJobs() {
   els.activeJobsSection.classList.remove("hidden");
   els.activeJobsTitle.textContent =
     secondary.length === 1
-      ? "ACTIVE ON-PAGE DOWNLOAD (1)"
-      : `ACTIVE ON-PAGE DOWNLOADS (${secondary.length})`;
+      ? "Active on-page download (1)"
+      : `Active on-page downloads (${secondary.length})`;
   els.activeJobsList.innerHTML = "";
 
   for (const job of secondary) {
@@ -712,10 +944,10 @@ function renderActiveJobs() {
     pct.className = "active-job-pct";
     pct.textContent =
       job.stage === "stopping"
-        ? "STOP…"
+        ? "Stopping…"
         : job.percent != null
           ? `${job.percent.toFixed(0)}%`
-          : (job.stage || "RUN").slice(0, 6).toUpperCase();
+          : formatStageLabel(job.stage || "run");
 
     const stopBtn = document.createElement("button");
     stopBtn.type = "button";
@@ -771,25 +1003,20 @@ chrome.runtime.onMessage.addListener((msg) => {
       if (msg.data.error) appendLog(`ERROR: ${msg.data.error}`);
       break;
     case "info":
-      if (msg.data._cacheKey && currentCacheKey && msg.data._cacheKey !== currentCacheKey) {
-        break;
-      }
+      if (msg.data._cacheKey && currentCacheKey && msg.data._cacheKey !== currentCacheKey) break;
       probingInfo = false;
       renderInfo(msg.data);
       setJobInFlight(jobInFlight);
       break;
-    case "active_jobs": {
+    case "active_jobs":
       if (msg.data && msg.data.activeJobs) {
         syncActiveJobsMap(msg.data.activeJobs);
         renderActiveJobs();
       }
       break;
-    }
     case "progress": {
       const jobId = msg.data?.id || null;
-      if (msg.data && msg.data.activeJobs) {
-        syncActiveJobsMap(msg.data.activeJobs);
-      }
+      if (msg.data && msg.data.activeJobs) syncActiveJobsMap(msg.data.activeJobs);
       const knownJob = jobId ? activeJobsMap.get(jobId) : null;
       const isOverlayJob = Boolean(msg.data?._isOverlayJob || (knownJob && knownJob.tabId != null));
       const isSecondaryOnPage = !!(isOverlayJob && jobId !== currentJobId);
@@ -810,14 +1037,8 @@ chrome.runtime.onMessage.addListener((msg) => {
       const jobId = msg.data?.id || null;
       const knownJob = jobId ? activeJobsMap.get(jobId) : null;
       const isOverlayJob = Boolean(msg.data?._isOverlayJob || (knownJob && knownJob.tabId != null));
-      const isSecondary = !!(
-        jobId &&
-        jobId !== currentJobId &&
-        (isOverlayJob || !playlistState.running)
-      );
-      if (msg.data && msg.data.activeJobs) {
-        syncActiveJobsMap(msg.data.activeJobs);
-      }
+      const isSecondary = !!(jobId && jobId !== currentJobId && (isOverlayJob || !playlistState.running));
+      if (msg.data && msg.data.activeJobs) syncActiveJobsMap(msg.data.activeJobs);
       if (jobId) activeJobsMap.delete(jobId);
       renderActiveJobs();
       if (!isSecondary) {
@@ -831,14 +1052,8 @@ chrome.runtime.onMessage.addListener((msg) => {
       const jobId = msg.data?.id || null;
       const knownJob = jobId ? activeJobsMap.get(jobId) : null;
       const isOverlayJob = Boolean(msg.data?._isOverlayJob || (knownJob && knownJob.tabId != null));
-      const isSecondary = !!(
-        jobId &&
-        jobId !== currentJobId &&
-        (isOverlayJob || !playlistState.running)
-      );
-      if (msg.data && msg.data.activeJobs) {
-        syncActiveJobsMap(msg.data.activeJobs);
-      }
+      const isSecondary = !!(jobId && jobId !== currentJobId && (isOverlayJob || !playlistState.running));
+      if (msg.data && msg.data.activeJobs) syncActiveJobsMap(msg.data.activeJobs);
       if (jobId) activeJobsMap.delete(jobId);
       renderActiveJobs();
       if (!isSecondary) {
@@ -855,13 +1070,14 @@ chrome.runtime.onMessage.addListener((msg) => {
             probingInfo = false;
             if (!lastInfo) {
               els.videoTitle.textContent = "Could not probe this page";
-              els.videoMeta.textContent = "Click refresh (↻) to try again";
+              els.videoMeta.textContent = "Click refresh to try again";
+              renderQualityChips(els.videoQualityChips, [], null, () => {}, "Probe failed — click refresh");
             }
           } else if (msg.data._probeKind === "playlist") {
             probingPlaylist = false;
             if (!playlistState.detected) {
               els.playlistNone.classList.remove("hidden");
-              els.playlistNone.innerHTML = "Could not probe playlist<br>(click ↻ to retry)";
+              els.playlistNone.textContent = "Could not probe playlist. Click refresh to retry.";
             }
           }
           updateRefreshButton();
@@ -872,14 +1088,8 @@ chrome.runtime.onMessage.addListener((msg) => {
       const jobId = msg.data?.id || null;
       const knownJob = jobId ? activeJobsMap.get(jobId) : null;
       const isOverlayJob = Boolean(msg.data?._isOverlayJob || (knownJob && knownJob.tabId != null));
-      const isSecondary = !!(
-        jobId &&
-        jobId !== currentJobId &&
-        (isOverlayJob || !playlistState.running)
-      );
-      if (msg.data && msg.data.activeJobs) {
-        syncActiveJobsMap(msg.data.activeJobs);
-      }
+      const isSecondary = !!(jobId && jobId !== currentJobId && (isOverlayJob || !playlistState.running));
+      if (msg.data && msg.data.activeJobs) syncActiveJobsMap(msg.data.activeJobs);
       if (jobId) activeJobsMap.delete(jobId);
       renderActiveJobs();
       if (!isSecondary) {
@@ -889,34 +1099,28 @@ chrome.runtime.onMessage.addListener((msg) => {
       appendLog(`ERROR: ${msg.data.message}`);
       break;
     }
-
     case "playlist_info":
-      if (msg.data._cacheKey && currentCacheKey && msg.data._cacheKey !== currentCacheKey) {
-        break;
-      }
+      if (msg.data._cacheKey && currentCacheKey && msg.data._cacheKey !== currentCacheKey) break;
       probingPlaylist = false;
       if (msg.data.is_playlist === false) {
-        // URL wasn't a playlist — fall back to normal single-video view
         playlistState.detected = false;
+        els.playlistDot.classList.add("hidden");
         els.playlistInfo.classList.add("hidden");
         els.playlistEntryList.classList.add("hidden");
         els.playlistNone.classList.remove("hidden");
-        els.playlistNone.innerHTML = "This URL is not a playlist";
+        els.playlistNone.textContent = "This URL is not a playlist.";
         els.downloadPlaylistBtn.disabled = true;
       } else {
         renderPlaylistInfo(msg.data);
         renderPlaylistEntries(msg.data.entries || []);
-        // yt-dlp confirmed this URL is a playlist — show the playlist view.
         switchToTab("playlist");
       }
       updateRefreshButton();
       break;
-
     case "playlist_progress":
       showPlaylistProgress(msg.data);
       setJobInFlight(true);
       break;
-
     case "playlist_finished":
       hidePlaylistProgress();
       playlistState.running = false;
@@ -934,10 +1138,10 @@ chrome.runtime.onMessage.addListener((msg) => {
 /* Download actions                                                    */
 /* ------------------------------------------------------------------ */
 els.downloadVideoBtn.addEventListener("click", () => {
-  if (!currentUrl || jobInFlight) return;
-  const height = Number(els.videoQuality.value);
-  const label = els.videoQuality.selectedOptions[0]?.textContent || `${height}p`;
-  const videoFormat = els.videoFormat.value || "mp4";
+  if (!currentUrl || jobInFlight || !uiState.videoHeight) return;
+  const height = Number(uiState.videoHeight);
+  const label = uiState.videoHeightLabel || formatHeightFullLabel(height);
+  const videoFormat = uiState.videoFormat || "mp4";
   currentJobId = uid();
   setJobInFlight(true);
   chrome.runtime.sendMessage({
@@ -955,8 +1159,11 @@ els.downloadAudioBtn.addEventListener("click", () => {
   currentJobId = uid();
   setJobInFlight(true);
   chrome.runtime.sendMessage({
-    cmd: "download_audio", id: currentJobId,
-    url: currentUrl, format: els.audioFormat.value, quality: els.audioQuality.value,
+    cmd: "download_audio",
+    id: currentJobId,
+    url: currentUrl,
+    format: uiState.audioFormat,
+    quality: uiState.audioQuality,
   });
 });
 
@@ -967,14 +1174,17 @@ els.downloadSubBtn.addEventListener("click", () => {
   currentJobId = uid();
   setJobInFlight(true);
   chrome.runtime.sendMessage({
-    cmd: "download_subtitle", id: currentJobId,
-    url: currentUrl, lang: parsed.lang, auto: parsed.auto, subFormat: els.subFormat.value,
+    cmd: "download_subtitle",
+    id: currentJobId,
+    url: currentUrl,
+    lang: parsed.lang,
+    auto: parsed.auto,
+    subFormat: uiState.subFormat,
   });
 });
 
 els.stopBtn.addEventListener("click", () => {
   if (playlistState.running) {
-    // In playlist mode, stop the entire queue
     chrome.runtime.sendMessage({ cmd: "stop_playlist" });
     return;
   }
@@ -990,13 +1200,13 @@ els.stopPlaylistBtn.addEventListener("click", () => {
 els.downloadPlaylistBtn.addEventListener("click", () => {
   if (!playlistState.detected || playlistState.running || !playlistState.entries.length) return;
 
-  const downloadType = els.playlistDownloadType.value;
+  const downloadType = uiState.playlistType;
   const cooldownSeconds = Math.max(0, parseInt(els.cooldownInput.value, 10) || 5);
 
   let downloadOpts = {};
   if (downloadType === "video") {
-    const height = Number(els.playlistVideoQuality.value);
-    const label = els.playlistVideoQuality.selectedOptions[0]?.textContent || `${height}p`;
+    const height = Number(uiState.playlistVideoHeight);
+    const label = uiState.playlistVideoHeightLabel || formatHeightFullLabel(height);
     if (!height) {
       appendLog("ERROR: Select a quality before downloading");
       return;
@@ -1004,14 +1214,10 @@ els.downloadPlaylistBtn.addEventListener("click", () => {
     downloadOpts = { height, height_label: label };
   } else if (downloadType === "audio") {
     downloadOpts = {
-      format: els.playlistAudioFormat.value,
-      quality: els.playlistAudioQuality.value,
+      format: uiState.playlistAudioFormat,
+      quality: uiState.playlistAudioQuality,
     };
   } else if (downloadType === "subtitles") {
-    // A playlist probe is flat (no per-entry subtitle list), so the
-    // language list comes from the single-video probe of the current
-    // tab. The selected option carries its own manual/auto flag, which
-    // we forward to the background host for each entry in the queue.
     let parsedSub = { lang: "en", auto: false };
     try { parsedSub = JSON.parse(els.playlistSubLang.value); } catch (e) {}
     if (!parsedSub.lang) {
@@ -1020,7 +1226,7 @@ els.downloadPlaylistBtn.addEventListener("click", () => {
     }
     downloadOpts = {
       sub_lang: parsedSub.lang,
-      sub_format: els.playlistSubFormat.value,
+      sub_format: uiState.playlistSubFormat,
       sub_auto: !!parsedSub.auto,
     };
   }
@@ -1062,20 +1268,8 @@ els.refreshBtn.addEventListener("click", async () => {
   }
 });
 
-// Toggle video/audio/subtitle options in playlist panel
-els.playlistDownloadType.addEventListener("change", () => {
-  const val = els.playlistDownloadType.value;
-  els.playlistVideoOpts.classList.toggle("hidden", val !== "video");
-  els.playlistAudioOpts.classList.toggle("hidden", val !== "audio");
-  els.playlistSubsOpts.classList.toggle("hidden", val !== "subtitles");
-});
-
-els.helpBtn.addEventListener("click", () => {
-  chrome.tabs.create({ url: chrome.runtime.getURL("help.html") });
-});
-
 /* ------------------------------------------------------------------ */
-/* Boot                                                                 */
+/* Boot                                                                */
 /* ------------------------------------------------------------------ */
 async function boot() {
   await initTheme();
@@ -1093,7 +1287,6 @@ async function boot() {
     setConnected(!!state.connected);
     if (Array.isArray(state.log)) renderLog(state.log);
 
-    // Restore running playlist queue if active on this page
     const runningOnThisPage = !!(
       state.playlist &&
       state.playlist.status === "running" &&
@@ -1118,8 +1311,9 @@ async function boot() {
         switchToTab("playlist");
       } else {
         playlistState.detected = false;
+        els.playlistDot.classList.add("hidden");
         els.playlistNone.classList.remove("hidden");
-        els.playlistNone.innerHTML = "This URL is not a playlist";
+        els.playlistNone.textContent = "This URL is not a playlist.";
         els.downloadPlaylistBtn.disabled = true;
       }
     }
@@ -1150,6 +1344,7 @@ async function boot() {
   if (!currentUrl || !/^https?:\/\//i.test(currentUrl)) {
     els.videoTitle.textContent = "Open a video page first";
     els.videoMeta.textContent = "This tab has no http(s) URL to probe";
+    renderQualityChips(els.videoQualityChips, [], null, () => {}, "Navigate to a video page to start");
     updateRefreshButton();
     return;
   }
@@ -1165,7 +1360,10 @@ async function boot() {
     }
   }
 
-  if (!hasCachedPlaylist && !(state?.playlist?.status === "running" && normalizeCacheUrl(state.playlist.url) === currentCacheKey)) {
+  if (
+    !hasCachedPlaylist &&
+    !(state?.playlist?.status === "running" && normalizeCacheUrl(state.playlist.url) === currentCacheKey)
+  ) {
     probingPlaylist = true;
     if (!probing.playlist) {
       send("probe_playlist", { url: currentUrl });

@@ -1,88 +1,154 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<meta charset="UTF-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>RetroTube Downloader — Settings</title>
-<link rel="stylesheet" href="options.css" />
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>RetroTube Downloader — Settings</title>
+  <link rel="stylesheet" href="theme.css" />
+  <link rel="stylesheet" href="options.css" />
 </head>
 <body>
-  <main class="page-wrap">
-    <div class="crt-frame" id="crtFrame">
-      <div class="scanlines" aria-hidden="true"></div>
-
-      <header class="opt-header">
-        <div class="brand">
+  <div class="console-layout">
+    <!-- Left Sticky Hardware Sidebar -->
+    <aside class="sidebar" aria-label="Settings sections">
+      <div class="sidebar-brand">
+        <div class="brand-left">
           <img class="brand-icon" src="icons/icon48.png" alt="" />
-          <div>
-            <h1>RETROTUBE<span>SYSTEM SETTINGS</span></h1>
+          <div class="brand-copy">
+            <h1>RETROTUBE</h1>
+            <span class="brand-sub">Settings Console</span>
           </div>
         </div>
-        <div class="header-right">
-          <span id="saveStatus" class="save-badge" role="status" aria-live="polite">SAVED &#10004;</span>
-          <button id="quickThemeToggle" class="power-switch" title="Switch dark / light theme" aria-label="Toggle dark / light theme" aria-pressed="false">
-            <span class="power-switch-track">
-              <span class="power-switch-thumb"></span>
+        <button id="quickThemeToggle" type="button" class="power-switch" title="Switch Dark / Light theme" aria-label="Toggle dark and light theme" aria-pressed="false">
+          <span class="power-switch-track">
+            <span class="power-switch-thumb" aria-hidden="true">
+              <svg class="theme-ico-dark" viewBox="0 0 24 24" width="11" height="11" fill="currentColor">
+                <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
+              </svg>
+              <svg class="theme-ico-light" viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round">
+                <circle cx="12" cy="12" r="4" />
+                <line x1="12" y1="2" x2="12" y2="5" />
+                <line x1="12" y1="19" x2="12" y2="22" />
+                <line x1="2" y1="12" x2="5" y2="12" />
+                <line x1="19" y1="12" x2="22" y2="12" />
+              </svg>
             </span>
-          </button>
-        </div>
-      </header>
+          </span>
+        </button>
+      </div>
 
+      <nav class="side-nav" id="sideNav">
+        <a href="#sec-detector" class="side-link active" data-section="sec-detector">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="2" y="4" width="20" height="14" rx="2" />
+            <path d="M8 21h8" />
+            <path d="M12 18v3" />
+          </svg>
+          <span>Media Detector</span>
+        </a>
+        <a href="#sec-blocklist" class="side-link" data-section="sec-blocklist">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="9" />
+            <line x1="5.6" y1="5.6" x2="18.4" y2="18.4" />
+          </svg>
+          <span>Excluded Sites</span>
+        </a>
+        <a href="#sec-privacy" class="side-link" data-section="sec-privacy">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+          </svg>
+          <span>Privacy &amp; Cookies</span>
+        </a>
+        <a href="#sec-defaults" class="side-link" data-section="sec-defaults">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 3v12" />
+            <polyline points="7 10 12 15 17 10" />
+            <path d="M5 20h14" />
+          </svg>
+          <span>Download Defaults</span>
+        </a>
+        <a href="#sec-appearance" class="side-link" data-section="sec-appearance">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="4" />
+            <path d="M12 2v2" />
+            <path d="M12 20v2" />
+            <path d="M4.93 4.93l1.41 1.41" />
+            <path d="M17.66 17.66l1.41 1.41" />
+            <path d="M2 12h2" />
+            <path d="M20 12h2" />
+            <path d="M6.34 17.66l-1.41 1.41" />
+            <path d="M19.07 4.93l-1.41 1.41" />
+          </svg>
+          <span>Appearance</span>
+        </a>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="sidebar-actions">
+          <a href="help.html" class="retro-btn ghost sidebar-btn">Setup Help</a>
+          <button type="button" id="resetBtn" class="retro-btn danger sidebar-btn">Reset Defaults</button>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Right Content Stage -->
+    <main class="settings-stage">
       <!-- 1. ON-PAGE MEDIA DETECTOR -->
-      <section class="settings-card" aria-labelledby="card-detector">
-        <div class="card-head">
-          <span class="card-num">01</span>
-          <h2 id="card-detector">ON-PAGE MEDIA DETECTOR</h2>
+      <section id="sec-detector" class="settings-section" aria-labelledby="heading-detector">
+        <div class="section-head">
+          <h2 id="heading-detector">On-page media detector</h2>
+          <p class="section-desc">Control how RetroTube surfaces floating download controls over playing video and audio across websites.</p>
         </div>
 
-        <div class="setting-row">
-          <div class="setting-copy">
-            <label class="setting-title" for="overlayEnabled">Enable on-page media detection &amp; floating button</label>
-            <p class="setting-hint">Displays a semi-transparent RetroTube cartridge icon over playing video &amp; audio on web pages (including embedded players and HLS/DASH streams).</p>
-          </div>
-          <button type="button" id="overlayEnabled" class="power-switch lg" role="switch" aria-checked="true">
-            <span class="power-switch-track"><span class="power-switch-thumb"></span></span>
-          </button>
-        </div>
-
-        <div id="detectorSubOptions" class="sub-options">
+        <div class="setting-list">
           <div class="setting-row">
             <div class="setting-copy">
-              <label class="setting-title" for="headlessAudioDock">Show bottom-right dock for hidden / background audio</label>
-              <p class="setting-hint">Catches hidden &lt;audio&gt; tags and detached JavaScript <code>new Audio()</code> players in a compact corner pill.</p>
+              <label class="setting-title" for="overlayEnabled">Enable on-page detection and floating button</label>
+              <p class="setting-hint">Displays a compact RetroTube CRT icon over playing video and audio, including embedded players and HLS/DASH streams.</p>
             </div>
-            <button type="button" id="headlessAudioDock" class="power-switch lg" role="switch" aria-checked="true">
+            <button type="button" id="overlayEnabled" class="power-switch" role="switch" aria-checked="true">
               <span class="power-switch-track"><span class="power-switch-thumb"></span></span>
             </button>
           </div>
 
-          <div class="field-grid">
-            <div class="field-group">
-              <label class="field-label" for="iconPosition">ICON POSITION</label>
-              <select id="iconPosition" class="retro-select">
-                <option value="top-right">Top-Right</option>
-                <option value="top-left">Top-Left</option>
-              </select>
+          <div id="detectorSubOptions" class="sub-options">
+            <div class="setting-row">
+              <div class="setting-copy">
+                <label class="setting-title" for="headlessAudioDock">Show corner dock for hidden or background audio</label>
+                <p class="setting-hint">Catches hidden <code>&lt;audio&gt;</code> elements and detached JavaScript <code>new Audio()</code> players in a compact bottom-right pill.</p>
+              </div>
+              <button type="button" id="headlessAudioDock" class="power-switch" role="switch" aria-checked="true">
+                <span class="power-switch-track"><span class="power-switch-thumb"></span></span>
+              </button>
             </div>
-            <div class="field-group">
-              <label class="field-label" for="visibilityMode">ICON VISIBILITY</label>
-              <select id="visibilityMode" class="retro-select">
-                <option value="playing">Always visible while playing / paused</option>
-                <option value="hover">Show only on hover</option>
-              </select>
+
+            <div class="field-grid">
+              <div class="field-group">
+                <span class="field-label">Floating icon corner</span>
+                <div id="iconPositionGroup" class="segmented-control" role="group" aria-label="Floating icon corner">
+                  <button type="button" class="seg-btn" data-value="top-left" aria-pressed="false">Top-Left</button>
+                  <button type="button" class="seg-btn active" data-value="top-right" aria-pressed="true">Top-Right</button>
+                </div>
+              </div>
+
+              <div class="field-group">
+                <span class="field-label">Icon visibility</span>
+                <div id="visibilityModeGroup" class="segmented-control" role="group" aria-label="Icon visibility mode">
+                  <button type="button" class="seg-btn active" data-value="playing" aria-pressed="true">While playing</button>
+                  <button type="button" class="seg-btn" data-value="hover" aria-pressed="false">Hover only</button>
+                </div>
+              </div>
             </div>
           </div>
         </div>
       </section>
 
-      <!-- 2. EXCLUDED SITES (BLOCKLIST) -->
-      <section class="settings-card" aria-labelledby="card-blocklist">
-        <div class="card-head">
-          <span class="card-num">02</span>
-          <h2 id="card-blocklist">EXCLUDED SITES (BLOCKLIST)</h2>
+      <!-- 2. EXCLUDED SITES -->
+      <section id="sec-blocklist" class="settings-section" aria-labelledby="heading-blocklist">
+        <div class="section-head">
+          <h2 id="heading-blocklist">Excluded sites</h2>
+          <p class="section-desc">Keep the on-page detector completely dormant on listed domains and their subdomains. Changes apply immediately to open tabs.</p>
         </div>
-
-        <p class="card-desc">The on-page detector stays completely dormant on listed domains and their subdomains. Changes apply live to open tabs.</p>
 
         <div class="domain-add-row">
           <input
@@ -94,55 +160,60 @@
             spellcheck="false"
             aria-label="Domain to exclude"
           />
-          <button type="button" id="addDomainBtn" class="retro-btn primary">ADD</button>
+          <button type="button" id="addDomainBtn" class="retro-btn primary">Add site</button>
         </div>
         <p id="domainFeedback" class="field-error hidden" role="alert"></p>
 
-        <div id="domainList" class="chip-list" aria-live="polite"></div>
-        <p id="domainEmpty" class="empty-hint">No excluded sites &mdash; the on-page detector is active on all websites.</p>
+        <div id="domainList" class="domain-list" aria-live="polite"></div>
+        <p id="domainEmpty" class="empty-hint">No excluded sites. The on-page detector is active everywhere.</p>
       </section>
 
-      <!-- 3. AUTHENTICATION & PRIVACY -->
-      <section class="settings-card" aria-labelledby="card-privacy">
-        <div class="card-head">
-          <span class="card-num">03</span>
-          <h2 id="card-privacy">AUTHENTICATION &amp; PRIVACY</h2>
+      <!-- 3. PRIVACY & COOKIES -->
+      <section id="sec-privacy" class="settings-section" aria-labelledby="heading-privacy">
+        <div class="section-head">
+          <h2 id="heading-privacy">Authentication &amp; privacy</h2>
+          <p class="section-desc">Forward session cookies only when downloading streams that require a browser login.</p>
         </div>
 
         <div class="setting-row">
           <div class="setting-copy">
             <label class="setting-title" for="sendCookies">Send browser cookies for protected streams</label>
-            <p class="setting-hint">Enable if a site requires login or returns HTTP 401/403 when downloading streams.</p>
+            <p class="setting-hint">Enable if a site requires sign-in or returns HTTP 401/403 when fetching media.</p>
           </div>
-          <button type="button" id="sendCookies" class="power-switch lg" role="switch" aria-checked="false">
+          <button type="button" id="sendCookies" class="power-switch" role="switch" aria-checked="false">
             <span class="power-switch-track"><span class="power-switch-thumb"></span></span>
           </button>
         </div>
 
-        <div class="privacy-note">
-          <span class="privacy-badge">PRIVACY</span>
-          <p>Off by default. When enabled, cookies for the active media domain are written to a restricted (<code>0600</code>) temporary local file strictly for the running job, are <strong>never logged</strong>, and are <strong>deleted immediately</strong> when the job finishes, fails, or is cancelled.</p>
+        <div class="privacy-callout">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+            <path d="M12 8v4" />
+            <line x1="12" y1="16" x2="12.01" y2="16" />
+          </svg>
+          <p><strong>Local-only handling:</strong> Off by default. When enabled, cookies for the active media domain are written to a restricted (<code>0600</code>) temporary file strictly for the running job, are never logged, and are deleted immediately when the job finishes, fails, or is cancelled.</p>
         </div>
       </section>
 
       <!-- 4. DOWNLOAD DEFAULTS & BRIDGE -->
-      <section class="settings-card" aria-labelledby="card-defaults">
-        <div class="card-head">
-          <span class="card-num">04</span>
-          <h2 id="card-defaults">DOWNLOAD DEFAULTS &amp; BRIDGE</h2>
+      <section id="sec-defaults" class="settings-section" aria-labelledby="heading-defaults">
+        <div class="section-head">
+          <h2 id="heading-defaults">Download defaults &amp; bridge</h2>
+          <p class="section-desc">Choose preferred formats, quality targets, concurrency, and local output folder for the Python native bridge.</p>
         </div>
 
         <div class="field-grid">
           <div class="field-group">
-            <label class="field-label" for="defaultVideoFormat">DEFAULT VIDEO FORMAT</label>
-            <select id="defaultVideoFormat" class="retro-select">
-              <option value="mp4">MP4</option>
-              <option value="mkv">MKV</option>
-              <option value="webm">WEBM</option>
-            </select>
+            <span class="field-label">Default video format</span>
+            <div id="defaultVideoFormatGroup" class="segmented-control" role="group" aria-label="Default video format">
+              <button type="button" class="seg-btn active" data-value="mp4" aria-pressed="true">MP4</button>
+              <button type="button" class="seg-btn" data-value="mkv" aria-pressed="false">MKV</button>
+              <button type="button" class="seg-btn" data-value="webm" aria-pressed="false">WEBM</button>
+            </div>
           </div>
+
           <div class="field-group">
-            <label class="field-label" for="defaultVideoQuality">DEFAULT VIDEO QUALITY</label>
+            <label class="field-label" for="defaultVideoQuality">Default video quality</label>
             <select id="defaultVideoQuality" class="retro-select">
               <option value="best">Best available</option>
               <option value="2160">2160p (4K)</option>
@@ -155,16 +226,17 @@
           </div>
 
           <div class="field-group">
-            <label class="field-label" for="defaultAudioFormat">DEFAULT AUDIO FORMAT</label>
-            <select id="defaultAudioFormat" class="retro-select">
-              <option value="mp3">MP3</option>
-              <option value="m4a">M4A (AAC)</option>
-              <option value="opus">OPUS</option>
-              <option value="wav">WAV (lossless)</option>
-            </select>
+            <span class="field-label">Default audio format</span>
+            <div id="defaultAudioFormatGroup" class="segmented-control" role="group" aria-label="Default audio format">
+              <button type="button" class="seg-btn active" data-value="mp3" aria-pressed="true">MP3</button>
+              <button type="button" class="seg-btn" data-value="m4a" aria-pressed="false">M4A</button>
+              <button type="button" class="seg-btn" data-value="opus" aria-pressed="false">OPUS</button>
+              <button type="button" class="seg-btn" data-value="wav" aria-pressed="false">WAV</button>
+            </div>
           </div>
+
           <div class="field-group">
-            <label class="field-label" for="defaultAudioQuality">DEFAULT AUDIO BITRATE</label>
+            <label class="field-label" for="defaultAudioQuality">Default audio bitrate</label>
             <select id="defaultAudioQuality" class="retro-select">
               <option value="best">Best available</option>
               <option value="320">320 kbps</option>
@@ -177,29 +249,26 @@
           </div>
 
           <div class="field-group">
-            <label class="field-label" for="defaultSubFormat">DEFAULT SUBTITLE FORMAT</label>
-            <select id="defaultSubFormat" class="retro-select">
-              <option value="srt">SRT</option>
-              <option value="vtt">VTT</option>
-              <option value="ass">ASS</option>
-            </select>
+            <span class="field-label">Default subtitle format</span>
+            <div id="defaultSubFormatGroup" class="segmented-control" role="group" aria-label="Default subtitle format">
+              <button type="button" class="seg-btn active" data-value="srt" aria-pressed="true">SRT</button>
+              <button type="button" class="seg-btn" data-value="vtt" aria-pressed="false">VTT</button>
+              <button type="button" class="seg-btn" data-value="ass" aria-pressed="false">ASS</button>
+            </div>
           </div>
+
           <div class="field-group">
-            <label class="field-label" for="concurrentFragments">CONCURRENT FRAGMENTS (1&ndash;32)</label>
-            <input
-              id="concurrentFragments"
-              type="number"
-              class="retro-input"
-              min="1"
-              max="32"
-              step="1"
-              value="8"
-            />
+            <label class="field-label" for="concurrentFragments">Concurrent fragments (1&ndash;32)</label>
+            <div class="stepper">
+              <button type="button" id="fragDec" class="stepper-btn" aria-label="Decrease concurrent fragments">&minus;</button>
+              <input id="concurrentFragments" type="number" class="stepper-input" min="1" max="32" step="1" value="8" />
+              <button type="button" id="fragInc" class="stepper-btn" aria-label="Increase concurrent fragments">+</button>
+            </div>
           </div>
         </div>
 
         <div class="field-group field-full">
-          <label class="field-label" for="downloadDir">CUSTOM DOWNLOAD FOLDER</label>
+          <label class="field-label" for="downloadDir">Custom download folder</label>
           <input
             id="downloadDir"
             type="text"
@@ -208,34 +277,64 @@
             autocomplete="off"
             spellcheck="false"
           />
-          <p class="setting-hint">Optional local folder path passed to the Python bridge. Leave blank to use the bridge default or <code>RETROTUBE_DOWNLOAD_DIR</code>.</p>
+          <p class="setting-hint">Optional local folder path passed to the Python bridge. Leave blank to use the default or <code>RETROTUBE_DOWNLOAD_DIR</code>.</p>
         </div>
       </section>
 
       <!-- 5. APPEARANCE -->
-      <section class="settings-card" aria-labelledby="card-appearance">
-        <div class="card-head">
-          <span class="card-num">05</span>
-          <h2 id="card-appearance">APPEARANCE</h2>
+      <section id="sec-appearance" class="settings-section" aria-labelledby="heading-appearance">
+        <div class="section-head">
+          <h2 id="heading-appearance">Appearance</h2>
+          <p class="section-desc">Synced live across the toolbar popup, this settings console, setup help, and on-page floating controls.</p>
         </div>
 
-        <div class="field-group">
-          <label class="field-label" for="themeSelect">CONSOLE THEME</label>
-          <select id="themeSelect" class="retro-select">
-            <option value="system">System (Auto)</option>
-            <option value="dark">Arcade Cabinet (Dark)</option>
-            <option value="light">Handheld LCD (Light)</option>
-          </select>
-          <p class="setting-hint">Synced live across the toolbar popup, this Settings page, and on-page floating controls.</p>
+        <div id="themeCards" class="theme-cards" role="radiogroup" aria-label="Console theme">
+          <button type="button" class="theme-card active" data-theme-value="system" role="radio" aria-checked="true">
+            <div class="theme-preview preview-system" aria-hidden="true">
+              <div class="prev-half prev-half-dark">
+                <span class="prev-bar-cyan"></span>
+                <span class="prev-btn-mag"></span>
+              </div>
+              <div class="prev-half prev-half-light">
+                <span class="prev-bar-teal"></span>
+                <span class="prev-btn-coral"></span>
+              </div>
+            </div>
+            <div class="theme-card-meta">
+              <strong>System Auto</strong>
+              <span>Matches OS preference</span>
+            </div>
+          </button>
+
+          <button type="button" class="theme-card" data-theme-value="dark" role="radio" aria-checked="false">
+            <div class="theme-preview preview-dark" aria-hidden="true">
+              <div class="prev-head"><span class="prev-dot"></span><span class="prev-line"></span></div>
+              <div class="prev-screen"></div>
+              <div class="prev-cta"></div>
+            </div>
+            <div class="theme-card-meta">
+              <strong>Neo-Retro Arcade</strong>
+              <span>Obsidian indigo &amp; neon cyan</span>
+            </div>
+          </button>
+
+          <button type="button" class="theme-card" data-theme-value="light" role="radio" aria-checked="false">
+            <div class="theme-preview preview-light" aria-hidden="true">
+              <div class="prev-head"><span class="prev-dot"></span><span class="prev-line"></span></div>
+              <div class="prev-screen"></div>
+              <div class="prev-cta"></div>
+            </div>
+            <div class="theme-card-meta">
+              <strong>Retro Console Light</strong>
+              <span>Pearl ivory &amp; arcade coral</span>
+            </div>
+          </button>
         </div>
       </section>
+    </main>
+  </div>
 
-      <footer class="opt-footer">
-        <button type="button" id="resetBtn" class="retro-btn danger">RESET DEFAULTS</button>
-        <a href="help.html" class="link-btn">Setup help</a>
-      </footer>
-    </div>
-  </main>
+  <div id="saveStatus" class="save-toast" role="status" aria-live="polite">Saved</div>
 
   <script src="settings.js"></script>
   <script src="options.js"></script>

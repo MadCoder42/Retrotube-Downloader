@@ -1,39 +1,76 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<meta charset="UTF-8" />
-<title>RetroTube Downloader</title>
-<link rel="stylesheet" href="popup.css" />
+  <meta charset="UTF-8" />
+  <title>RetroTube Downloader</title>
+  <link rel="stylesheet" href="theme.css" />
+  <link rel="stylesheet" href="popup.css" />
 </head>
 <body>
-  <div class="crt-frame" id="crtFrame">
-    <div class="scanlines" aria-hidden="true"></div>
-
-    <header>
+  <div class="arcade-shell" id="arcadeShell">
+    <!-- Top Marquee Header -->
+    <header class="popup-header">
       <div class="brand">
         <img class="brand-icon" src="icons/icon48.png" alt="" />
-        <h1>RETROTUBE<span>DOWNLOADER</span></h1>
+        <div class="brand-text">
+          <h1>RETROTUBE</h1>
+          <button id="connPill" type="button" class="conn-pill offline" title="Bridge status: connecting…">
+            <span id="connLed" class="conn-dot"></span>
+            <span id="connText">Connecting</span>
+          </button>
+        </div>
       </div>
+
       <div class="header-controls">
-        <button id="refreshBtn" class="icon-btn" title="Refresh page info" aria-label="Refresh page info" disabled>
-          <span class="refresh-glyph" aria-hidden="true">&#8635;</span>
+        <button id="refreshBtn" type="button" class="icon-btn" title="Refresh page info" aria-label="Refresh page info" disabled>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+            <polyline points="21 3 21 9 15 9" />
+          </svg>
         </button>
-        <button id="settingsBtn" class="icon-btn" title="RetroTube Settings" aria-label="Open RetroTube Settings">
-          <span aria-hidden="true">&#9881;</span>
+        <button id="settingsBtn" type="button" class="icon-btn" title="RetroTube Settings" aria-label="Open RetroTube Settings">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="3" />
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+          </svg>
         </button>
-        <span id="connLed" class="led led-off" title="Bridge status: connecting…"></span>
-        <button id="themeToggle" class="power-switch" aria-label="Toggle dark / light mode" aria-pressed="false">
+        <button id="themeToggle" type="button" class="power-switch" title="Switch Dark / Light theme" aria-label="Toggle dark and light mode" aria-pressed="false">
           <span class="power-switch-track">
-            <span class="power-switch-thumb"></span>
+            <span class="power-switch-thumb" aria-hidden="true">
+              <svg class="theme-ico-dark" viewBox="0 0 24 24" width="11" height="11" fill="currentColor">
+                <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
+              </svg>
+              <svg class="theme-ico-light" viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round">
+                <circle cx="12" cy="12" r="4" />
+                <line x1="12" y1="2" x2="12" y2="5" />
+                <line x1="12" y1="19" x2="12" y2="22" />
+                <line x1="2" y1="12" x2="5" y2="12" />
+                <line x1="19" y1="12" x2="22" y2="12" />
+              </svg>
+            </span>
           </span>
         </button>
       </div>
     </header>
 
-    <section id="videoCard" class="video-card">
-      <div class="thumb-wrap">
+    <!-- Offline Bridge Alert Banner -->
+    <div id="offlineBanner" class="offline-banner hidden" role="alert">
+      <div class="offline-copy">
+        <strong>Bridge offline</strong>
+        <span>Local Python host not detected</span>
+      </div>
+      <button id="helpBtn" type="button" class="offline-action">Setup Help</button>
+    </div>
+
+    <!-- Recessed CRT Monitor Video Preview -->
+    <section id="videoCard" class="monitor-card">
+      <div class="crt-screen">
         <img id="thumb" alt="" class="hidden" />
-        <div id="thumbPlaceholder" class="thumb-placeholder">NO<br />SIGNAL</div>
+        <div id="thumbPlaceholder" class="thumb-placeholder">
+          <span>NO SIGNAL</span>
+        </div>
+        <div class="crt-glass" aria-hidden="true"></div>
+        <span id="videoDuration" class="duration-overlay tabular hidden"></span>
       </div>
       <div class="video-meta">
         <p id="videoTitle" class="video-title">Detecting current tab&hellip;</p>
@@ -41,176 +78,263 @@
       </div>
     </section>
 
-    <nav class="tabs" role="tablist">
-      <button class="tab-btn active" data-tab="video" role="tab" aria-selected="true">VIDEO</button>
-      <button class="tab-btn" data-tab="audio" role="tab" aria-selected="false">AUDIO</button>
-      <button class="tab-btn" data-tab="subs" role="tab" aria-selected="false">SUBS</button>
-      <button class="tab-btn" data-tab="playlist" role="tab" aria-selected="false">PLST</button>
+    <!-- 4-Mode Segmented Navigation -->
+    <nav class="tabs segmented-control" role="tablist" aria-label="Download mode">
+      <button class="tab-btn seg-btn active" data-tab="video" role="tab" aria-selected="true" type="button">Video</button>
+      <button class="tab-btn seg-btn" data-tab="audio" role="tab" aria-selected="false" type="button">Audio</button>
+      <button class="tab-btn seg-btn" data-tab="subs" role="tab" aria-selected="false" type="button">Subs</button>
+      <button class="tab-btn seg-btn" data-tab="playlist" role="tab" aria-selected="false" type="button">
+        <span>Playlist</span>
+        <span id="playlistDot" class="tab-dot hidden" aria-hidden="true"></span>
+      </button>
     </nav>
 
-    <section class="panel" id="panel-video" data-panel="video">
-      <div class="field-row">
-        <div class="field-col">
-          <label class="field-label" for="videoQuality">QUALITY</label>
-          <select id="videoQuality" class="retro-select">
-            <option value="">Probing video&hellip;</option>
-          </select>
+    <!-- VIDEO PANEL -->
+    <section class="panel" id="panel-video" data-panel="video" role="tabpanel">
+      <div class="control-block">
+        <div class="field-head">
+          <span class="field-label">Quality</span>
+          <span id="videoQualityHint" class="field-meta tabular"></span>
         </div>
-        <div class="field-col field-col-format">
-          <label class="field-label" for="videoFormat">FORMAT</label>
-          <select id="videoFormat" class="retro-select">
-            <option value="mp4">MP4</option>
-            <option value="mkv">MKV</option>
-            <option value="webm">WEBM</option>
-          </select>
+        <div id="videoQualityChips" class="chip-group" role="group" aria-label="Video quality">
+          <div class="chip-empty">Probing video streams&hellip;</div>
         </div>
       </div>
-      <button id="downloadVideoBtn" class="retro-btn primary" disabled>&#8659; DOWNLOAD MP4</button>
+
+      <div class="control-block">
+        <span class="field-label">Format</span>
+        <div id="videoFormatGroup" class="segmented-control" role="group" aria-label="Video container format">
+          <button type="button" class="seg-btn active" data-value="mp4" aria-pressed="true">MP4</button>
+          <button type="button" class="seg-btn" data-value="mkv" aria-pressed="false">MKV</button>
+          <button type="button" class="seg-btn" data-value="webm" aria-pressed="false">WEBM</button>
+        </div>
+      </div>
+
+      <button id="downloadVideoBtn" type="button" class="retro-btn primary cta-full" disabled>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 3v12" />
+          <polyline points="7 10 12 15 17 10" />
+          <path d="M5 20h14" />
+        </svg>
+        <span id="downloadVideoLabel">Download MP4</span>
+      </button>
     </section>
 
-    <section class="panel hidden" id="panel-audio" data-panel="audio">
-      <label class="field-label" for="audioFormat">FORMAT</label>
-      <select id="audioFormat" class="retro-select">
-        <option value="mp3">MP3</option>
-        <option value="m4a">M4A (AAC)</option>
-        <option value="opus">OPUS</option>
-        <option value="wav">WAV (lossless)</option>
-      </select>
-      <label class="field-label" for="audioQuality">QUALITY</label>
-      <select id="audioQuality" class="retro-select">
-        <option value="best">Best available</option>
-        <option value="320">320 kbps</option>
-        <option value="256">256 kbps</option>
-        <option value="192">192 kbps</option>
-        <option value="128">128 kbps</option>
-        <option value="96">96 kbps</option>
-        <option value="64">64 kbps</option>
-      </select>
-      <button id="downloadAudioBtn" class="retro-btn primary" disabled>&#8659; DOWNLOAD AUDIO</button>
+    <!-- AUDIO PANEL -->
+    <section class="panel hidden" id="panel-audio" data-panel="audio" role="tabpanel">
+      <div class="control-block">
+        <span class="field-label">Format</span>
+        <div id="audioFormatGroup" class="segmented-control" role="group" aria-label="Audio format">
+          <button type="button" class="seg-btn active" data-value="mp3" aria-pressed="true">MP3</button>
+          <button type="button" class="seg-btn" data-value="m4a" aria-pressed="false">M4A</button>
+          <button type="button" class="seg-btn" data-value="opus" aria-pressed="false">OPUS</button>
+          <button type="button" class="seg-btn" data-value="wav" aria-pressed="false">WAV</button>
+        </div>
+      </div>
+
+      <div class="control-block">
+        <div class="field-head">
+          <span class="field-label">Bitrate</span>
+          <span id="audioWavHint" class="field-meta hidden">Lossless &mdash; bitrate N/A</span>
+        </div>
+        <div id="audioQualityChips" class="chip-group" role="group" aria-label="Audio bitrate">
+          <button type="button" class="chip-btn active" data-value="best" aria-pressed="true">Best</button>
+          <button type="button" class="chip-btn" data-value="320" aria-pressed="false">320k</button>
+          <button type="button" class="chip-btn" data-value="256" aria-pressed="false">256k</button>
+          <button type="button" class="chip-btn" data-value="192" aria-pressed="false">192k</button>
+          <button type="button" class="chip-btn" data-value="128" aria-pressed="false">128k</button>
+          <button type="button" class="chip-btn" data-value="96" aria-pressed="false">96k</button>
+          <button type="button" class="chip-btn" data-value="64" aria-pressed="false">64k</button>
+        </div>
+      </div>
+
+      <button id="downloadAudioBtn" type="button" class="retro-btn primary cta-full" disabled>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 3v12" />
+          <polyline points="7 10 12 15 17 10" />
+          <path d="M5 20h14" />
+        </svg>
+        <span id="downloadAudioLabel">Download MP3</span>
+      </button>
     </section>
 
-    <section class="panel hidden" id="panel-subs" data-panel="subs">
-      <label class="field-label" for="subLang">LANGUAGE</label>
-      <select id="subLang" class="retro-select">
-        <option value="">Probing video&hellip;</option>
-      </select>
-      <label class="field-label" for="subFormat">FORMAT</label>
-      <select id="subFormat" class="retro-select">
-        <option value="srt">SRT</option>
-        <option value="vtt">VTT</option>
-        <option value="ass">ASS</option>
-      </select>
-      <button id="downloadSubBtn" class="retro-btn primary" disabled>&#8659; DOWNLOAD SUBTITLES</button>
+    <!-- SUBTITLES PANEL -->
+    <section class="panel hidden" id="panel-subs" data-panel="subs" role="tabpanel">
+      <div class="control-block">
+        <label class="field-label" for="subLang">Language</label>
+        <select id="subLang" class="retro-select">
+          <option value="">Probing video&hellip;</option>
+        </select>
+      </div>
+
+      <div class="control-block">
+        <span class="field-label">Format</span>
+        <div id="subFormatGroup" class="segmented-control" role="group" aria-label="Subtitle format">
+          <button type="button" class="seg-btn active" data-value="srt" aria-pressed="true">SRT</button>
+          <button type="button" class="seg-btn" data-value="vtt" aria-pressed="false">VTT</button>
+          <button type="button" class="seg-btn" data-value="ass" aria-pressed="false">ASS</button>
+        </div>
+      </div>
+
+      <button id="downloadSubBtn" type="button" class="retro-btn primary cta-full" disabled>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 3v12" />
+          <polyline points="7 10 12 15 17 10" />
+          <path d="M5 20h14" />
+        </svg>
+        <span id="downloadSubLabel">Download Subtitles</span>
+      </button>
     </section>
 
-    <section class="panel hidden" id="panel-playlist" data-panel="playlist">
-      <!-- Playlist info header -->
+    <!-- PLAYLIST PANEL -->
+    <section class="panel hidden" id="panel-playlist" data-panel="playlist" role="tabpanel">
       <div id="playlistInfo" class="playlist-info hidden">
-        <label class="field-label">PLAYLIST</label>
         <p id="playlistTitle" class="playlist-title"></p>
         <p id="playlistMeta" class="playlist-meta"></p>
       </div>
 
-      <!-- No playlist message (shown when not on a playlist URL) -->
-      <p id="playlistNone" class="playlist-none">No playlist detected<br>(open a playlist, channel, or set URL)</p>
-
-      <!-- Entry list -->
-      <div id="playlistEntryList" class="playlist-entry-list hidden">
-        <!-- Populated dynamically by JS -->
+      <div id="playlistNone" class="playlist-none">
+        No playlist detected on this tab.<br />Open a playlist, channel, or set URL.
       </div>
 
-      <!-- Cooldown input -->
-      <label class="field-label" for="cooldownInput">COOLDOWN (SEC)</label>
-      <input id="cooldownInput" type="number" class="retro-select" value="5" min="0" max="300" step="1" />
+      <div id="playlistEntryList" class="playlist-entry-list hidden"></div>
 
-      <!-- Download type -->
-      <label class="field-label">TYPE</label>
-      <select id="playlistDownloadType" class="retro-select">
-        <option value="video">VIDEO (MP4)</option>
-        <option value="audio">AUDIO</option>
-        <option value="subtitles">SUBTITLES</option>
-      </select>
-
-      <!-- Video quality (shown when type=video) -->
-      <div id="playlistVideoOpts">
-        <label class="field-label" for="playlistVideoQuality">QUALITY</label>
-        <select id="playlistVideoQuality" class="retro-select">
-          <option value="">Probe a single video first&hellip;</option>
-        </select>
+      <div class="playlist-controls-row">
+        <div class="control-block playlist-type-col">
+          <span class="field-label">Mode</span>
+          <div id="playlistTypeGroup" class="segmented-control" role="group" aria-label="Playlist download type">
+            <button type="button" class="seg-btn active" data-value="video" aria-pressed="true">Video</button>
+            <button type="button" class="seg-btn" data-value="audio" aria-pressed="false">Audio</button>
+            <button type="button" class="seg-btn" data-value="subtitles" aria-pressed="false">Subs</button>
+          </div>
+        </div>
+        <div class="control-block playlist-cooldown-col">
+          <label class="field-label" for="cooldownInput">Cooldown (s)</label>
+          <div class="stepper">
+            <button type="button" id="cooldownDec" class="stepper-btn" aria-label="Decrease cooldown">&minus;</button>
+            <input id="cooldownInput" type="number" class="stepper-input" value="5" min="0" max="300" step="1" />
+            <button type="button" id="cooldownInc" class="stepper-btn" aria-label="Increase cooldown">+</button>
+          </div>
+        </div>
       </div>
 
-      <!-- Audio format + quality (shown when type=audio) -->
-      <div id="playlistAudioOpts" class="hidden">
-        <label class="field-label" for="playlistAudioFormat">FORMAT</label>
-        <select id="playlistAudioFormat" class="retro-select">
-          <option value="mp3">MP3</option>
-          <option value="m4a">M4A (AAC)</option>
-          <option value="opus">OPUS</option>
-          <option value="wav">WAV (lossless)</option>
-        </select>
-        <label class="field-label" for="playlistAudioQuality">QUALITY</label>
-        <select id="playlistAudioQuality" class="retro-select">
-          <option value="best">Best available</option>
-          <option value="320">320 kbps</option>
-          <option value="256">256 kbps</option>
-          <option value="192">192 kbps</option>
-          <option value="128">128 kbps</option>
-          <option value="96">96 kbps</option>
-          <option value="64">64 kbps</option>
-        </select>
+      <div id="playlistVideoOpts" class="control-block">
+        <span class="field-label">Quality</span>
+        <div id="playlistVideoQualityChips" class="chip-group" role="group" aria-label="Playlist video quality">
+          <div class="chip-empty">Probe a single video first&hellip;</div>
+        </div>
       </div>
 
-      <!-- Subtitle options (shown when type=subtitles) -->
-      <div id="playlistSubsOpts" class="hidden">
-        <label class="field-label" for="playlistSubLang">LANGUAGE</label>
-        <select id="playlistSubLang" class="retro-select">
-          <option value="">Probe a single video first&hellip;</option>
-        </select>
-        <label class="field-label" for="playlistSubFormat">FORMAT</label>
-        <select id="playlistSubFormat" class="retro-select">
-          <option value="srt">SRT</option>
-          <option value="vtt">VTT</option>
-          <option value="ass">ASS</option>
-        </select>
+      <div id="playlistAudioOpts" class="playlist-sub-opts hidden">
+        <div class="control-block">
+          <span class="field-label">Format</span>
+          <div id="playlistAudioFormatGroup" class="segmented-control" role="group" aria-label="Playlist audio format">
+            <button type="button" class="seg-btn active" data-value="mp3" aria-pressed="true">MP3</button>
+            <button type="button" class="seg-btn" data-value="m4a" aria-pressed="false">M4A</button>
+            <button type="button" class="seg-btn" data-value="opus" aria-pressed="false">OPUS</button>
+            <button type="button" class="seg-btn" data-value="wav" aria-pressed="false">WAV</button>
+          </div>
+        </div>
+        <div class="control-block">
+          <div class="field-head">
+            <span class="field-label">Bitrate</span>
+            <span id="playlistWavHint" class="field-meta hidden">Lossless</span>
+          </div>
+          <div id="playlistAudioQualityChips" class="chip-group" role="group" aria-label="Playlist audio bitrate">
+            <button type="button" class="chip-btn active" data-value="best" aria-pressed="true">Best</button>
+            <button type="button" class="chip-btn" data-value="320" aria-pressed="false">320k</button>
+            <button type="button" class="chip-btn" data-value="256" aria-pressed="false">256k</button>
+            <button type="button" class="chip-btn" data-value="192" aria-pressed="false">192k</button>
+            <button type="button" class="chip-btn" data-value="128" aria-pressed="false">128k</button>
+            <button type="button" class="chip-btn" data-value="96" aria-pressed="false">96k</button>
+            <button type="button" class="chip-btn" data-value="64" aria-pressed="false">64k</button>
+          </div>
+        </div>
       </div>
 
-      <button id="downloadPlaylistBtn" class="retro-btn primary" disabled>&#8659; DOWNLOAD PLAYLIST</button>
-      <button id="stopPlaylistBtn" class="retro-btn danger hidden">&#9632; STOP QUEUE</button>
+      <div id="playlistSubsOpts" class="playlist-sub-opts hidden">
+        <div class="control-block">
+          <label class="field-label" for="playlistSubLang">Language</label>
+          <select id="playlistSubLang" class="retro-select">
+            <option value="">Probe a single video first&hellip;</option>
+          </select>
+        </div>
+        <div class="control-block">
+          <span class="field-label">Format</span>
+          <div id="playlistSubFormatGroup" class="segmented-control" role="group" aria-label="Playlist subtitle format">
+            <button type="button" class="seg-btn active" data-value="srt" aria-pressed="true">SRT</button>
+            <button type="button" class="seg-btn" data-value="vtt" aria-pressed="false">VTT</button>
+            <button type="button" class="seg-btn" data-value="ass" aria-pressed="false">ASS</button>
+          </div>
+        </div>
+      </div>
+
+      <button id="downloadPlaylistBtn" type="button" class="retro-btn primary cta-full" disabled>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 3v12" />
+          <polyline points="7 10 12 15 17 10" />
+          <path d="M5 20h14" />
+        </svg>
+        <span>Download Playlist</span>
+      </button>
+      <button id="stopPlaylistBtn" type="button" class="retro-btn danger cta-full hidden">
+        <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2" /></svg>
+        <span>Stop Queue</span>
+      </button>
     </section>
 
+    <!-- Active Background / On-Page Jobs -->
     <section id="activeJobsSection" class="active-jobs-section hidden">
       <div class="active-jobs-head">
-        <span id="activeJobsTitle">ACTIVE BACKGROUND JOBS</span>
+        <span id="activeJobsTitle">Active on-page downloads</span>
       </div>
       <div id="activeJobsList" class="active-jobs-list"></div>
     </section>
 
+    <!-- Primary Download Progress Monitor -->
     <section id="progressSection" class="progress-section hidden">
       <div id="playlistProgressLabel" class="playlist-progress-label hidden">
-        <span id="playlistProgressText"></span>
+        <span id="playlistProgressText" class="tabular"></span>
       </div>
-      <div class="progress-label">
-        <span id="progressStage">DOWNLOADING</span>
-        <span id="progressPct">0%</span>
+      <div class="progress-header">
+        <span id="progressStage" class="progress-stage">Downloading</span>
+        <span id="progressPct" class="progress-pct tabular">0%</span>
       </div>
-      <div class="segment-bar"><div id="segmentFill" class="segment-fill"></div></div>
-      <div class="progress-sub">
-        <span id="progressSpeed"></span>
-        <span id="progressEta"></span>
+      <div class="segment-bar">
+        <div id="segmentFill" class="segment-fill"></div>
       </div>
-      <div class="progress-actions">
-        <button id="stopBtn" class="retro-btn danger">&#9632; STOP</button>
+      <div class="progress-footer">
+        <div class="progress-telemetry tabular">
+          <span id="progressSpeed"></span>
+          <span id="progressEta"></span>
+        </div>
+        <button id="stopBtn" type="button" class="stop-inline-btn">
+          <svg viewBox="0 0 24 24" width="11" height="11" fill="currentColor" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2" /></svg>
+          <span>Stop</span>
+        </button>
       </div>
     </section>
 
-    <section class="console">
-      <div class="console-title">SYSTEM LOG</div>
-      <div id="consoleLog" class="console-log" aria-live="polite"></div>
+    <!-- Collapsible Console Log Drawer -->
+    <section id="consoleDrawer" class="console-drawer">
+      <button id="consoleToggleBtn" type="button" class="console-toggle" aria-expanded="false" aria-controls="consoleLogWrap">
+        <span class="console-toggle-left">
+          <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polyline points="4 17 10 11 4 5" />
+            <line x1="12" y1="19" x2="20" y2="19" />
+          </svg>
+          <span class="console-label">Console log</span>
+          <span id="consoleErrDot" class="console-err-dot hidden" aria-label="New error in log"></span>
+        </span>
+        <span id="consolePreview" class="console-preview">Ready</span>
+        <svg class="console-chevron" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <polyline points="6 9 12 15 18 9" />
+        </svg>
+      </button>
+      <div id="consoleLogWrap" class="console-log-wrap hidden">
+        <div id="consoleLog" class="console-log" aria-live="polite"></div>
+      </div>
     </section>
-
-    <footer>
-      <button id="helpBtn" class="link-btn">Bridge not detected? Setup help</button>
-    </footer>
   </div>
 
   <script src="settings.js"></script>
