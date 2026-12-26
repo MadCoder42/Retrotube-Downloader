@@ -7,7 +7,7 @@ computer**, driven by [yt-dlp](https://github.com/yt-dlp/yt-dlp) and
 [ffmpeg](https://ffmpeg.org/), through a small Python "bridge" script.
 
 ```
-Browser tab  →  extension popup  →  native messaging bridge  →  yt-dlp + ffmpeg  →  file on disk
+Browser tab / on-page overlay  →  extension (popup or floating UI)  →  native messaging bridge  →  yt-dlp + ffmpeg  →  file on disk
 ```
 
 No video/audio data ever goes anywhere except from the source site straight
@@ -45,7 +45,7 @@ This project has three pieces:
 
 | Piece | What it does |
 |---|---|
-| `extension/` | The popup UI you click. Reads the current tab's URL and lets you pick a quality/format. |
+| `extension/` | The toolbar popup, on-page media detector & floating Shadow DOM controls, and the Settings page (`options.html`). |
 | `native-host/retrotube_host.py` | A small Python script, launched by the browser, that receives commands from the extension and runs `yt-dlp` (which itself calls `ffmpeg` for merging/converting). |
 | `native-host/install.py` | A one-time installer that registers the bridge script with your browser(s) so they're allowed to launch it. |
 
@@ -190,19 +190,19 @@ in the popup header:
 
 ## Using the extension
 
+### Toolbar popup
+
 1. Navigate to a video page (YouTube or any of the
    [hundreds of sites yt-dlp supports](https://github.com/yt-dlp/yt-dlp/blob/master/supportedsites.md)).
 2. Click the RetroTube Downloader icon in your toolbar.
 3. The popup automatically probes the current tab's URL and shows the
    title, thumbnail, and duration once yt-dlp reads the page.
 4. Pick a tab:
-   - **VIDEO** — choose a max resolution, click **Download MP4**. Video and
-     audio are fetched separately at the best available quality up to your
-     chosen height and muxed into a single `.mp4` with ffmpeg. MP4 is the
-     default and what YouTube and similar sites produce; the fallback chain
-     only drops to `.mkv`/`.webm` on sites that genuinely don't offer an MP4
-     stream, since a transcoded-into-MP4 file would be heavier and lower
-     quality than just keeping the source container.
+   - **VIDEO** — choose a max resolution and output container (**MP4**,
+     **MKV**, or **WEBM**), then click **Download MP4 / MKV / WEBM**.
+     Video and audio are fetched separately at the best available quality
+     up to your chosen height and muxed with ffmpeg. Defaults are loaded
+     from your Settings page.
    - **AUDIO** — choose a container (MP3 / M4A / Opus / WAV) and a bitrate,
      click **Download Audio**. MP3/M4A/Opus files get the track's cover
      art embedded (WAV can't hold it). Bitrate notes: *Best available*
@@ -216,7 +216,8 @@ in the popup header:
      separately from auto-generated ones) and a format (SRT / VTT / ASS),
      click **Download Subtitles**.
 5. Watch the segmented progress bar and the system log at the bottom of
-   the popup. You can close the popup while a download runs — it keeps
+   the popup (active on-page downloads also appear in a compact tray in
+   the popup). You can close the popup while a download runs — it keeps
    going in the background bridge process, and reopening the popup will
    show you where it's at.
 6. **■ STOP** cancels the job outright, deletes whatever partial file it
@@ -225,8 +226,62 @@ in the popup header:
    within a second, though it can take a little longer if it arrives
    while yt-dlp is still resolving the video (before any bytes have
    started downloading) or mid-merge in the final ffmpeg step.
-7. Finished files land in `~/Downloads/RetroTubeDownloader/` by default
-   (configurable — see below).
+7. Click the **`⚙`** gear icon in the popup header at any time to open the
+   full **Settings** page.
+8. Finished files land in `~/Downloads/RetroTubeDownloader/` by default
+   (configurable in Settings or via environment variable — see below).
+
+### On-page media detection & floating controls
+
+RetroTube Downloader does not depend solely on the top-level tab URL.
+Whenever video, audio, or subtitles play on a web page — including
+embedded `<iframe>` players, HLS (`.m3u8`) / DASH (`.mpd`) `blob:`
+streams, direct HTML5 `<video>` / `<audio>` tags, `<track>` captions, and
+hidden JavaScript `new Audio()` playback — RetroTube detects it
+automatically:
+
+- **Floating RetroTube button:** A small semi-transparent cartridge icon
+  anchors inside the top-right (or top-left) corner of the playing media
+  and stays accessible when paused. Hidden or detached background audio
+  appears in a compact **bottom-right floating dock**.
+- **3-tab floating dropdown (`VIDEO | AUDIO | SUBS`):** Clicking the
+  floating icon opens a retro Shadow DOM dropdown that lazily probes the
+  detected media on demand, lets you choose quality and format
+  (`MP4`/`MKV`/`WEBM`, `MP3`/`M4A`/`OPUS`/`WAV` + bitrate, or
+  `SRT`/`VTT`/`ASS` subtitles), switch between multiple sniffed streams on
+  the page if present, hide the overlay on the current domain
+  (**Hide on this site**), or jump straight to **Settings**.
+- **Mini progress bar popup:** As soon as a download starts, a compact
+  8-bit progress popup appears right above the media element (or audio
+  dock) showing the stage, percentage, segmented progress bar, transfer
+  speed, remaining time (**ETA**), and a **■ Stop** button. Multiple
+  concurrent downloads (for example, Video + Subtitles at the same time)
+  stack cleanly.
+
+### Settings page (`options.html`)
+
+Open **Settings** via the `⚙` icon in the popup header, the link inside
+the on-page floating dropdown, or your browser's Extension Options page.
+All changes save immediately and sync live across open tabs:
+
+- **On-Page Media Detector:** Master on/off switch, toggle for the
+  bottom-right hidden/background audio dock, icon corner position
+  (`Top-Right` / `Top-Left`), and visibility mode (`Always visible while
+  playing / paused` vs `Show only on hover`).
+- **Excluded Sites (Blocklist):** Add or remove domains (and subdomains)
+  where the on-page detector should stay completely dormant. Syncs live
+  with the in-page **Hide on this site** action.
+- **Authentication & Privacy:** Opt-in toggle to forward browser cookies
+  for login-gated or HTTP 401/403 streams (**OFF by default**). When
+  enabled, cookies for the active media domain are written to a restricted
+  (`0600`) temporary local file strictly for the active job, never logged,
+  and deleted immediately when the job finishes or fails.
+- **Download Defaults & Bridge:** Default video format & quality, default
+  audio format & bitrate, default subtitle format, optional custom
+  download folder override, and concurrent fragments (`1`–`32`).
+- **Appearance:** Choose between `System (Auto)`, `Arcade Cabinet (Dark)`,
+  and `Handheld LCD (Light)` — synced live across the popup, Settings
+  page, and on-page overlays.
 
 **About playlists:** the extension asks yt-dlp whether the current URL is a
 playlist rather than guessing from the URL shape, so it works on playlists
@@ -281,25 +336,33 @@ file rather than the later one deleting the earlier one.
 retrotube-downloader/
 ├── README.md
 ├── extension/
-│   ├── manifest.json          Manifest V3 config
-│   ├── popup.html / .css / .js  The popup UI
-│   ├── background.js          Owns the native messaging connection
-│   ├── help.html               In-extension troubleshooting page
-│   ├── icons/                  Extension icon (16/48/128px) + generator script
-│   └── fonts/                  Bundled "Press Start 2P" pixel font (OFL licensed)
+│   ├── manifest.json            Manifest V3 config, permissions & content scripts
+│   ├── settings.js              Shared settings defaults, normalization & media URL classifier
+│   ├── background.js            Native messaging bridge owner, webRequest sniffer & multi-job manager
+│   ├── content_main_hook.js     Lightweight MAIN-world hook for detached JS Audio() playback
+│   ├── content.js               On-page media detector & Shadow DOM floating controls / mini progress bar
+│   ├── popup.html / .css / .js  Toolbar popup UI
+│   ├── options.html / .css / .js  RetroTube Settings page
+│   ├── help.html                In-extension troubleshooting page
+│   ├── test_settings.mjs        Unit tests for settings & URL classification helpers
+│   ├── icons/                   Extension icon (16/48/128px) + generator script
+│   └── fonts/                   Bundled "Press Start 2P" pixel font (OFL licensed)
 └── native-host/
-    ├── retrotube_host.py       The bridge: reads commands, runs yt-dlp/ffmpeg
-    ├── install.py              Registers the bridge with your browser(s)
-    └── requirements.txt        Python dependencies (yt-dlp)
+    ├── retrotube_host.py        The bridge: reads commands, runs yt-dlp/ffmpeg & ephemeral cookies
+    ├── test_retrotube_host.py   Unit tests for the Python bridge
+    ├── install.py               Registers the bridge with your browser(s)
+    └── requirements.txt         Python dependencies (yt-dlp)
 ```
 
 ---
 
 ## Configuration
 
-The bridge script reads optional environment variables (set them in
-your OS's environment before the browser launches, since the browser is
-what actually spawns the bridge process):
+Download folder and concurrent fragments can be configured directly in the
+extension's **Settings** page (`options.html`). The bridge script also
+reads optional environment variables as fallbacks (set them in your OS's
+environment before the browser launches, since the browser is what
+actually spawns the bridge process):
 
 | Variable | Purpose | Default |
 |---|---|---|

@@ -1,0 +1,243 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>RetroTube Downloader — Settings</title>
+<link rel="stylesheet" href="options.css" />
+</head>
+<body>
+  <main class="page-wrap">
+    <div class="crt-frame" id="crtFrame">
+      <div class="scanlines" aria-hidden="true"></div>
+
+      <header class="opt-header">
+        <div class="brand">
+          <img class="brand-icon" src="icons/icon48.png" alt="" />
+          <div>
+            <h1>RETROTUBE<span>SYSTEM SETTINGS</span></h1>
+          </div>
+        </div>
+        <div class="header-right">
+          <span id="saveStatus" class="save-badge" role="status" aria-live="polite">SAVED &#10004;</span>
+          <button id="quickThemeToggle" class="power-switch" title="Switch dark / light theme" aria-label="Toggle dark / light theme" aria-pressed="false">
+            <span class="power-switch-track">
+              <span class="power-switch-thumb"></span>
+            </span>
+          </button>
+        </div>
+      </header>
+
+      <!-- 1. ON-PAGE MEDIA DETECTOR -->
+      <section class="settings-card" aria-labelledby="card-detector">
+        <div class="card-head">
+          <span class="card-num">01</span>
+          <h2 id="card-detector">ON-PAGE MEDIA DETECTOR</h2>
+        </div>
+
+        <div class="setting-row">
+          <div class="setting-copy">
+            <label class="setting-title" for="overlayEnabled">Enable on-page media detection &amp; floating button</label>
+            <p class="setting-hint">Displays a semi-transparent RetroTube cartridge icon over playing video &amp; audio on web pages (including embedded players and HLS/DASH streams).</p>
+          </div>
+          <button type="button" id="overlayEnabled" class="power-switch lg" role="switch" aria-checked="true">
+            <span class="power-switch-track"><span class="power-switch-thumb"></span></span>
+          </button>
+        </div>
+
+        <div id="detectorSubOptions" class="sub-options">
+          <div class="setting-row">
+            <div class="setting-copy">
+              <label class="setting-title" for="headlessAudioDock">Show bottom-right dock for hidden / background audio</label>
+              <p class="setting-hint">Catches hidden &lt;audio&gt; tags and detached JavaScript <code>new Audio()</code> players in a compact corner pill.</p>
+            </div>
+            <button type="button" id="headlessAudioDock" class="power-switch lg" role="switch" aria-checked="true">
+              <span class="power-switch-track"><span class="power-switch-thumb"></span></span>
+            </button>
+          </div>
+
+          <div class="field-grid">
+            <div class="field-group">
+              <label class="field-label" for="iconPosition">ICON POSITION</label>
+              <select id="iconPosition" class="retro-select">
+                <option value="top-right">Top-Right</option>
+                <option value="top-left">Top-Left</option>
+              </select>
+            </div>
+            <div class="field-group">
+              <label class="field-label" for="visibilityMode">ICON VISIBILITY</label>
+              <select id="visibilityMode" class="retro-select">
+                <option value="playing">Always visible while playing / paused</option>
+                <option value="hover">Show only on hover</option>
+              </select>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 2. EXCLUDED SITES (BLOCKLIST) -->
+      <section class="settings-card" aria-labelledby="card-blocklist">
+        <div class="card-head">
+          <span class="card-num">02</span>
+          <h2 id="card-blocklist">EXCLUDED SITES (BLOCKLIST)</h2>
+        </div>
+
+        <p class="card-desc">The on-page detector stays completely dormant on listed domains and their subdomains. Changes apply live to open tabs.</p>
+
+        <div class="domain-add-row">
+          <input
+            id="domainInput"
+            type="text"
+            class="retro-input"
+            placeholder="example.com or https://sub.site.org/watch"
+            autocomplete="off"
+            spellcheck="false"
+            aria-label="Domain to exclude"
+          />
+          <button type="button" id="addDomainBtn" class="retro-btn primary">ADD</button>
+        </div>
+        <p id="domainFeedback" class="field-error hidden" role="alert"></p>
+
+        <div id="domainList" class="chip-list" aria-live="polite"></div>
+        <p id="domainEmpty" class="empty-hint">No excluded sites &mdash; the on-page detector is active on all websites.</p>
+      </section>
+
+      <!-- 3. AUTHENTICATION & PRIVACY -->
+      <section class="settings-card" aria-labelledby="card-privacy">
+        <div class="card-head">
+          <span class="card-num">03</span>
+          <h2 id="card-privacy">AUTHENTICATION &amp; PRIVACY</h2>
+        </div>
+
+        <div class="setting-row">
+          <div class="setting-copy">
+            <label class="setting-title" for="sendCookies">Send browser cookies for protected streams</label>
+            <p class="setting-hint">Enable if a site requires login or returns HTTP 401/403 when downloading streams.</p>
+          </div>
+          <button type="button" id="sendCookies" class="power-switch lg" role="switch" aria-checked="false">
+            <span class="power-switch-track"><span class="power-switch-thumb"></span></span>
+          </button>
+        </div>
+
+        <div class="privacy-note">
+          <span class="privacy-badge">PRIVACY</span>
+          <p>Off by default. When enabled, cookies for the active media domain are written to a restricted (<code>0600</code>) temporary local file strictly for the running job, are <strong>never logged</strong>, and are <strong>deleted immediately</strong> when the job finishes, fails, or is cancelled.</p>
+        </div>
+      </section>
+
+      <!-- 4. DOWNLOAD DEFAULTS & BRIDGE -->
+      <section class="settings-card" aria-labelledby="card-defaults">
+        <div class="card-head">
+          <span class="card-num">04</span>
+          <h2 id="card-defaults">DOWNLOAD DEFAULTS &amp; BRIDGE</h2>
+        </div>
+
+        <div class="field-grid">
+          <div class="field-group">
+            <label class="field-label" for="defaultVideoFormat">DEFAULT VIDEO FORMAT</label>
+            <select id="defaultVideoFormat" class="retro-select">
+              <option value="mp4">MP4</option>
+              <option value="mkv">MKV</option>
+              <option value="webm">WEBM</option>
+            </select>
+          </div>
+          <div class="field-group">
+            <label class="field-label" for="defaultVideoQuality">DEFAULT VIDEO QUALITY</label>
+            <select id="defaultVideoQuality" class="retro-select">
+              <option value="best">Best available</option>
+              <option value="2160">2160p (4K)</option>
+              <option value="1440">1440p (2K)</option>
+              <option value="1080">1080p</option>
+              <option value="720">720p</option>
+              <option value="480">480p</option>
+              <option value="360">360p</option>
+            </select>
+          </div>
+
+          <div class="field-group">
+            <label class="field-label" for="defaultAudioFormat">DEFAULT AUDIO FORMAT</label>
+            <select id="defaultAudioFormat" class="retro-select">
+              <option value="mp3">MP3</option>
+              <option value="m4a">M4A (AAC)</option>
+              <option value="opus">OPUS</option>
+              <option value="wav">WAV (lossless)</option>
+            </select>
+          </div>
+          <div class="field-group">
+            <label class="field-label" for="defaultAudioQuality">DEFAULT AUDIO BITRATE</label>
+            <select id="defaultAudioQuality" class="retro-select">
+              <option value="best">Best available</option>
+              <option value="320">320 kbps</option>
+              <option value="256">256 kbps</option>
+              <option value="192">192 kbps</option>
+              <option value="128">128 kbps</option>
+              <option value="96">96 kbps</option>
+              <option value="64">64 kbps</option>
+            </select>
+          </div>
+
+          <div class="field-group">
+            <label class="field-label" for="defaultSubFormat">DEFAULT SUBTITLE FORMAT</label>
+            <select id="defaultSubFormat" class="retro-select">
+              <option value="srt">SRT</option>
+              <option value="vtt">VTT</option>
+              <option value="ass">ASS</option>
+            </select>
+          </div>
+          <div class="field-group">
+            <label class="field-label" for="concurrentFragments">CONCURRENT FRAGMENTS (1&ndash;32)</label>
+            <input
+              id="concurrentFragments"
+              type="number"
+              class="retro-input"
+              min="1"
+              max="32"
+              step="1"
+              value="8"
+            />
+          </div>
+        </div>
+
+        <div class="field-group field-full">
+          <label class="field-label" for="downloadDir">CUSTOM DOWNLOAD FOLDER</label>
+          <input
+            id="downloadDir"
+            type="text"
+            class="retro-input"
+            placeholder="Empty = bridge default (~/Downloads/RetroTubeDownloader)"
+            autocomplete="off"
+            spellcheck="false"
+          />
+          <p class="setting-hint">Optional local folder path passed to the Python bridge. Leave blank to use the bridge default or <code>RETROTUBE_DOWNLOAD_DIR</code>.</p>
+        </div>
+      </section>
+
+      <!-- 5. APPEARANCE -->
+      <section class="settings-card" aria-labelledby="card-appearance">
+        <div class="card-head">
+          <span class="card-num">05</span>
+          <h2 id="card-appearance">APPEARANCE</h2>
+        </div>
+
+        <div class="field-group">
+          <label class="field-label" for="themeSelect">CONSOLE THEME</label>
+          <select id="themeSelect" class="retro-select">
+            <option value="system">System (Auto)</option>
+            <option value="dark">Arcade Cabinet (Dark)</option>
+            <option value="light">Handheld LCD (Light)</option>
+          </select>
+          <p class="setting-hint">Synced live across the toolbar popup, this Settings page, and on-page floating controls.</p>
+        </div>
+      </section>
+
+      <footer class="opt-footer">
+        <button type="button" id="resetBtn" class="retro-btn danger">RESET DEFAULTS</button>
+        <a href="help.html" class="link-btn">Setup help</a>
+      </footer>
+    </div>
+  </main>
+
+  <script src="settings.js"></script>
+  <script src="options.js"></script>
+</body>
+</html>

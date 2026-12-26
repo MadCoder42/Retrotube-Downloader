@@ -18,6 +18,9 @@
         <button id="refreshBtn" class="icon-btn" title="Refresh page info" aria-label="Refresh page info" disabled>
           <span class="refresh-glyph" aria-hidden="true">&#8635;</span>
         </button>
+        <button id="settingsBtn" class="icon-btn" title="RetroTube Settings" aria-label="Open RetroTube Settings">
+          <span aria-hidden="true">&#9881;</span>
+        </button>
         <span id="connLed" class="led led-off" title="Bridge status: connecting…"></span>
         <button id="themeToggle" class="power-switch" aria-label="Toggle dark / light mode" aria-pressed="false">
           <span class="power-switch-track">
@@ -46,10 +49,22 @@
     </nav>
 
     <section class="panel" id="panel-video" data-panel="video">
-      <label class="field-label" for="videoQuality">QUALITY</label>
-      <select id="videoQuality" class="retro-select">
-        <option value="">Probing video&hellip;</option>
-      </select>
+      <div class="field-row">
+        <div class="field-col">
+          <label class="field-label" for="videoQuality">QUALITY</label>
+          <select id="videoQuality" class="retro-select">
+            <option value="">Probing video&hellip;</option>
+          </select>
+        </div>
+        <div class="field-col field-col-format">
+          <label class="field-label" for="videoFormat">FORMAT</label>
+          <select id="videoFormat" class="retro-select">
+            <option value="mp4">MP4</option>
+            <option value="mkv">MKV</option>
+            <option value="webm">WEBM</option>
+          </select>
+        </div>
+      </div>
       <button id="downloadVideoBtn" class="retro-btn primary" disabled>&#8659; DOWNLOAD MP4</button>
     </section>
 
@@ -163,6 +178,13 @@
       <button id="stopPlaylistBtn" class="retro-btn danger hidden">&#9632; STOP QUEUE</button>
     </section>
 
+    <section id="activeJobsSection" class="active-jobs-section hidden">
+      <div class="active-jobs-head">
+        <span id="activeJobsTitle">ACTIVE BACKGROUND JOBS</span>
+      </div>
+      <div id="activeJobsList" class="active-jobs-list"></div>
+    </section>
+
     <section id="progressSection" class="progress-section hidden">
       <div id="playlistProgressLabel" class="playlist-progress-label hidden">
         <span id="playlistProgressText"></span>
@@ -191,6 +213,7 @@
     </footer>
   </div>
 
+  <script src="settings.js"></script>
   <script src="popup.js"></script>
 </body>
 </html>

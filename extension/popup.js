@@ -7,11 +7,14 @@
  * ---------------------------------------------------------------------
  */
 
+const { DEFAULT_SETTINGS, normalizeSettings } = globalThis.RetroTubeSettings;
+
 const $ = (sel) => document.querySelector(sel);
 
 const els = {
   crtFrame: $("#crtFrame"),
   refreshBtn: $("#refreshBtn"),
+  settingsBtn: $("#settingsBtn"),
   connLed: $("#connLed"),
   themeToggle: $("#themeToggle"),
   thumb: $("#thumb"),
@@ -21,6 +24,7 @@ const els = {
   tabs: document.querySelectorAll(".tab-btn"),
   panels: document.querySelectorAll(".panel"),
   videoQuality: $("#videoQuality"),
+  videoFormat: $("#videoFormat"),
   downloadVideoBtn: $("#downloadVideoBtn"),
   audioFormat: $("#audioFormat"),
   audioQuality: $("#audioQuality"),
@@ -28,6 +32,9 @@ const els = {
   subLang: $("#subLang"),
   subFormat: $("#subFormat"),
   downloadSubBtn: $("#downloadSubBtn"),
+  activeJobsSection: $("#activeJobsSection"),
+  activeJobsTitle: $("#activeJobsTitle"),
+  activeJobsList: $("#activeJobsList"),
   progressSection: $("#progressSection"),
   progressStage: $("#progressStage"),
   progressPct: $("#progressPct"),
@@ -68,6 +75,9 @@ let jobInFlight = false;
 let currentJobId = null;
 let probingInfo = false;
 let probingPlaylist = false;
+let currentSettings = normalizeSettings(DEFAULT_SETTINGS);
+const activeJobsMap = new Map();
+const systemDarkQuery = window.matchMedia("(prefers-color-scheme: dark)");
 
 const YOUTUBE_HOSTS = new Set([
   "youtube.com",
@@ -145,17 +155,69 @@ let playlistState = {
 };
 
 /* ------------------------------------------------------------------ */
-/* Theme                                                                */
+/* Settings & Theme                                                    */
 /* ------------------------------------------------------------------ */
-async function initTheme() {
-  const { retrotubeTheme } = await chrome.storage.local.get("retrotubeTheme");
-  let isLight;
-  if (retrotubeTheme === "light" || retrotubeTheme === "dark") {
-    isLight = retrotubeTheme === "light";
-  } else {
-    isLight = !window.matchMedia("(prefers-color-scheme: dark)").matches;
+function resolveThemeIsLight(settingsTheme, storedTheme) {
+  if (storedTheme === "light" || storedTheme === "dark") {
+    return storedTheme === "light";
   }
-  applyTheme(isLight);
+  if (settingsTheme === "light" || settingsTheme === "dark") {
+    return settingsTheme === "light";
+  }
+  return !systemDarkQuery.matches;
+}
+
+function updateVideoButtonLabel() {
+  const fmt = (els.videoFormat.value || "mp4").toUpperCase();
+  els.downloadVideoBtn.textContent = `\u21e9 DOWNLOAD ${fmt}`;
+}
+
+function applySettingsDefaults(settings) {
+  els.videoFormat.value = settings.defaultVideoFormat;
+  updateVideoButtonLabel();
+  els.audioFormat.value = settings.defaultAudioFormat;
+  els.audioQuality.value = settings.defaultAudioQuality;
+  els.subFormat.value = settings.defaultSubFormat;
+  els.playlistAudioFormat.value = settings.defaultAudioFormat;
+  els.playlistAudioQuality.value = settings.defaultAudioQuality;
+  els.playlistSubFormat.value = settings.defaultSubFormat;
+}
+
+function selectPreferredVideoHeight(selectEl, heights, pref) {
+  if (!heights || heights.length === 0) return;
+  if (!pref || pref === "best") {
+    selectEl.value = String(heights[0]);
+    return;
+  }
+  const target = Number(pref);
+  if (!Number.isFinite(target)) {
+    selectEl.value = String(heights[0]);
+    return;
+  }
+  const exact = heights.find((h) => h === target);
+  if (exact != null) {
+    selectEl.value = String(exact);
+    return;
+  }
+  const atOrBelow = heights.find((h) => h <= target);
+  selectEl.value = String(atOrBelow != null ? atOrBelow : heights[heights.length - 1]);
+}
+
+async function initTheme() {
+  const stored = await chrome.storage.local.get(["retrotubeSettings", "retrotubeTheme"]);
+  const hasStoredSettings = stored.retrotubeSettings && typeof stored.retrotubeSettings === "object";
+  currentSettings = hasStoredSettings
+    ? normalizeSettings(stored.retrotubeSettings)
+    : normalizeSettings({
+        ...DEFAULT_SETTINGS,
+        theme:
+          stored.retrotubeTheme === "dark" || stored.retrotubeTheme === "light"
+            ? stored.retrotubeTheme
+            : DEFAULT_SETTINGS.theme,
+      });
+
+  applySettingsDefaults(currentSettings);
+  applyTheme(resolveThemeIsLight(currentSettings.theme, stored.retrotubeTheme));
 }
 
 function applyTheme(isLight) {
@@ -163,10 +225,51 @@ function applyTheme(isLight) {
   els.themeToggle.setAttribute("aria-pressed", String(isLight));
 }
 
+systemDarkQuery.addEventListener("change", () => {
+  if (currentSettings.theme === "system") {
+    applyTheme(!systemDarkQuery.matches);
+  }
+});
+
 els.themeToggle.addEventListener("click", async () => {
   const isLight = !document.body.classList.contains("light-theme");
+  const nextTheme = isLight ? "light" : "dark";
   applyTheme(isLight);
-  await chrome.storage.local.set({ retrotubeTheme: isLight ? "light" : "dark" });
+  currentSettings = normalizeSettings({ ...currentSettings, theme: nextTheme });
+  await chrome.storage.local.set({
+    retrotubeTheme: nextTheme,
+    retrotubeSettings: currentSettings,
+  });
+});
+
+els.settingsBtn.addEventListener("click", () => {
+  chrome.runtime.openOptionsPage();
+});
+
+els.videoFormat.addEventListener("change", updateVideoButtonLabel);
+
+chrome.storage.onChanged.addListener((changes, areaName) => {
+  if (areaName !== "local") return;
+  if (changes.retrotubeSettings) {
+    currentSettings = normalizeSettings(changes.retrotubeSettings.newValue);
+    const themeOverride = changes.retrotubeTheme ? changes.retrotubeTheme.newValue : undefined;
+    applyTheme(resolveThemeIsLight(currentSettings.theme, themeOverride));
+    if (!jobInFlight && !playlistState.running) {
+      applySettingsDefaults(currentSettings);
+      if (lastInfo && Array.isArray(lastInfo.video_heights) && lastInfo.video_heights.length > 0) {
+        const heights = lastInfo.video_heights.slice().sort((a, b) => b - a);
+        selectPreferredVideoHeight(els.videoQuality, heights, currentSettings.defaultVideoQuality);
+        selectPreferredVideoHeight(els.playlistVideoQuality, heights, currentSettings.defaultVideoQuality);
+      }
+    }
+    return;
+  }
+  if (changes.retrotubeTheme) {
+    const t = changes.retrotubeTheme.newValue;
+    const nextTheme = (t === "dark" || t === "light") ? t : "system";
+    currentSettings = normalizeSettings({ ...currentSettings, theme: nextTheme });
+    applyTheme(resolveThemeIsLight(nextTheme, t));
+  }
 });
 
 /* ------------------------------------------------------------------ */
@@ -375,6 +478,7 @@ function renderInfo(info) {
       opt.textContent = `${h}p${h >= 2160 ? " (4K)" : h >= 1440 ? " (2K)" : ""}`;
       els.videoQuality.appendChild(opt);
     }
+    selectPreferredVideoHeight(els.videoQuality, heights, currentSettings.defaultVideoQuality);
     els.downloadVideoBtn.disabled = false;
   }
 
@@ -392,6 +496,7 @@ function renderInfo(info) {
       opt.textContent = `${h}p${h >= 2160 ? " (4K)" : h >= 1440 ? " (2K)" : ""}`;
       els.playlistVideoQuality.appendChild(opt);
     }
+    selectPreferredVideoHeight(els.playlistVideoQuality, heights, currentSettings.defaultVideoQuality);
   }
 
   // --- subtitle languages ---
@@ -487,6 +592,161 @@ function hideProgress() {
 }
 
 /* ------------------------------------------------------------------ */
+/* Active concurrent / on-page background jobs                         */
+/* ------------------------------------------------------------------ */
+function formatJobKindBadge(kind) {
+  if (!kind) return "DL";
+  const k = String(kind).toLowerCase();
+  if (k.includes("sub")) return "SUB";
+  if (k.includes("audio")) return "AUD";
+  if (k.includes("video")) return "VID";
+  return k.slice(0, 3).toUpperCase();
+}
+
+function deriveJobLabel(job) {
+  if (job.title) return job.title;
+  if (job.url) {
+    try {
+      const u = new URL(job.url);
+      return u.hostname + (u.pathname.length > 1 ? u.pathname : "");
+    } catch (e) {
+      return job.url;
+    }
+  }
+  return "Background download";
+}
+
+function syncActiveJobsMap(activeJobs) {
+  if (!activeJobs || typeof activeJobs !== "object") return;
+  const jobs = Array.isArray(activeJobs) ? activeJobs : Object.values(activeJobs);
+  const nextIds = new Set();
+  for (const job of jobs) {
+    if (!job || !job.id) continue;
+    nextIds.add(job.id);
+    upsertActiveJobFromState(job);
+  }
+  for (const id of Array.from(activeJobsMap.keys())) {
+    if (!nextIds.has(id)) {
+      activeJobsMap.delete(id);
+    }
+  }
+}
+
+function upsertActiveJobFromState(job) {
+  if (!job || !job.id) return;
+  const p = job.progress || {};
+  activeJobsMap.set(job.id, {
+    id: job.id,
+    kind: job.kind || "",
+    title: job.title || "",
+    url: job.url || "",
+    tabId: job.tabId ?? null,
+    status: job.status || p.status || "working",
+    stage: p.stage || p.status || job.status || "downloading",
+    percent: typeof p.percent === "number" ? Math.max(0, Math.min(100, p.percent)) : null,
+  });
+}
+
+function upsertActiveJobFromProgress(data) {
+  if (!data || !data.id) return;
+  const metaFromBroadcast =
+    data.activeJobs && !Array.isArray(data.activeJobs) ? data.activeJobs[data.id] : null;
+  if (metaFromBroadcast) {
+    upsertActiveJobFromState(metaFromBroadcast);
+  }
+  const existing = activeJobsMap.get(data.id) || {
+    id: data.id,
+    kind: data.kind || "",
+    title: data.title || "",
+    url: data.url || "",
+    tabId: data._isOverlayJob ? (data.tabId ?? 0) : (data.tabId ?? null),
+  };
+  existing.status = data.status || existing.status || "working";
+  existing.stage = data.stage || data.status || existing.stage || "downloading";
+  if (typeof data.percent === "number") {
+    existing.percent = Math.max(0, Math.min(100, data.percent));
+  }
+  if (data.title) existing.title = data.title;
+  if (data.kind) existing.kind = data.kind;
+  activeJobsMap.set(data.id, existing);
+}
+
+function renderActiveJobs() {
+  const secondary = [];
+  for (const job of activeJobsMap.values()) {
+    if (currentJobId && job.id === currentJobId) continue;
+    if (playlistState.running && job.tabId == null) continue;
+    secondary.push(job);
+  }
+
+  if (secondary.length === 0) {
+    els.activeJobsSection.classList.add("hidden");
+    els.activeJobsList.innerHTML = "";
+    return;
+  }
+
+  els.activeJobsSection.classList.remove("hidden");
+  els.activeJobsTitle.textContent =
+    secondary.length === 1
+      ? "ACTIVE ON-PAGE DOWNLOAD (1)"
+      : `ACTIVE ON-PAGE DOWNLOADS (${secondary.length})`;
+  els.activeJobsList.innerHTML = "";
+
+  for (const job of secondary) {
+    const row = document.createElement("div");
+    row.className = "active-job-row";
+
+    const top = document.createElement("div");
+    top.className = "active-job-top";
+
+    const badge = document.createElement("span");
+    badge.className = "active-job-badge";
+    badge.textContent = formatJobKindBadge(job.kind);
+
+    const label = document.createElement("span");
+    label.className = "active-job-label";
+    label.textContent = deriveJobLabel(job);
+    label.title = deriveJobLabel(job);
+
+    const pct = document.createElement("span");
+    pct.className = "active-job-pct";
+    pct.textContent =
+      job.stage === "stopping"
+        ? "STOP…"
+        : job.percent != null
+          ? `${job.percent.toFixed(0)}%`
+          : (job.stage || "RUN").slice(0, 6).toUpperCase();
+
+    const stopBtn = document.createElement("button");
+    stopBtn.type = "button";
+    stopBtn.className = "active-job-stop";
+    stopBtn.textContent = "\u25a0";
+    stopBtn.title = "Cancel this download";
+    stopBtn.setAttribute("aria-label", "Cancel download");
+    stopBtn.addEventListener("click", () => {
+      stopBtn.disabled = true;
+      chrome.runtime.sendMessage({ cmd: "cancel_job", id: uid(), jobId: job.id });
+    });
+
+    top.appendChild(badge);
+    top.appendChild(label);
+    top.appendChild(pct);
+    top.appendChild(stopBtn);
+
+    const bar = document.createElement("div");
+    bar.className = "active-job-bar";
+    const fill = document.createElement("div");
+    fill.className = "active-job-fill";
+    fill.style.width = `${job.percent != null ? job.percent : 0}%`;
+    bar.appendChild(fill);
+
+    row.appendChild(top);
+    row.appendChild(bar);
+    els.activeJobsList.appendChild(row);
+  }
+}
+
+/* ------------------------------------------------------------------ */
 /* Messaging with background.js                                        */
 /* ------------------------------------------------------------------ */
 function uid() {
@@ -518,21 +778,77 @@ chrome.runtime.onMessage.addListener((msg) => {
       renderInfo(msg.data);
       setJobInFlight(jobInFlight);
       break;
-    case "progress":
-      setJobInFlight(true);
-      renderProgress(msg.data);
+    case "active_jobs": {
+      if (msg.data && msg.data.activeJobs) {
+        syncActiveJobsMap(msg.data.activeJobs);
+        renderActiveJobs();
+      }
       break;
-    case "finished":
-      setJobInFlight(false);
-      hideProgress();
+    }
+    case "progress": {
+      const jobId = msg.data?.id || null;
+      if (msg.data && msg.data.activeJobs) {
+        syncActiveJobsMap(msg.data.activeJobs);
+      }
+      const knownJob = jobId ? activeJobsMap.get(jobId) : null;
+      const isOverlayJob = Boolean(msg.data?._isOverlayJob || (knownJob && knownJob.tabId != null));
+      const isSecondaryOnPage = !!(isOverlayJob && jobId !== currentJobId);
+      const isUnrelatedConcurrent = !!(jobId && currentJobId && jobId !== currentJobId && !playlistState.running);
+      const isBackgroundWhileIdle = !!(jobId && !currentJobId && !playlistState.running);
+
+      if (isSecondaryOnPage || isUnrelatedConcurrent || isBackgroundWhileIdle) {
+        upsertActiveJobFromProgress(msg.data);
+        renderActiveJobs();
+      } else {
+        setJobInFlight(true);
+        renderProgress(msg.data);
+        renderActiveJobs();
+      }
+      break;
+    }
+    case "finished": {
+      const jobId = msg.data?.id || null;
+      const knownJob = jobId ? activeJobsMap.get(jobId) : null;
+      const isOverlayJob = Boolean(msg.data?._isOverlayJob || (knownJob && knownJob.tabId != null));
+      const isSecondary = !!(
+        jobId &&
+        jobId !== currentJobId &&
+        (isOverlayJob || !playlistState.running)
+      );
+      if (msg.data && msg.data.activeJobs) {
+        syncActiveJobsMap(msg.data.activeJobs);
+      }
+      if (jobId) activeJobsMap.delete(jobId);
+      renderActiveJobs();
+      if (!isSecondary) {
+        setJobInFlight(false);
+        hideProgress();
+      }
       appendLog(`✔ Saved: ${msg.data.filepath || "done"}`);
       break;
-    case "cancelled":
-      setJobInFlight(false);
-      hideProgress();
+    }
+    case "cancelled": {
+      const jobId = msg.data?.id || null;
+      const knownJob = jobId ? activeJobsMap.get(jobId) : null;
+      const isOverlayJob = Boolean(msg.data?._isOverlayJob || (knownJob && knownJob.tabId != null));
+      const isSecondary = !!(
+        jobId &&
+        jobId !== currentJobId &&
+        (isOverlayJob || !playlistState.running)
+      );
+      if (msg.data && msg.data.activeJobs) {
+        syncActiveJobsMap(msg.data.activeJobs);
+      }
+      if (jobId) activeJobsMap.delete(jobId);
+      renderActiveJobs();
+      if (!isSecondary) {
+        setJobInFlight(false);
+        hideProgress();
+      }
       appendLog(`⏹ ${msg.data.message || "Download cancelled and removed."}`);
       break;
-    case "error":
+    }
+    case "error": {
       if (msg.data._probeKind) {
         if (!msg.data._cacheKey || msg.data._cacheKey === currentCacheKey) {
           if (msg.data._probeKind === "info") {
@@ -553,10 +869,26 @@ chrome.runtime.onMessage.addListener((msg) => {
         appendLog(`ERROR: ${msg.data.message}`);
         break;
       }
-      setJobInFlight(false);
-      hideProgress();
+      const jobId = msg.data?.id || null;
+      const knownJob = jobId ? activeJobsMap.get(jobId) : null;
+      const isOverlayJob = Boolean(msg.data?._isOverlayJob || (knownJob && knownJob.tabId != null));
+      const isSecondary = !!(
+        jobId &&
+        jobId !== currentJobId &&
+        (isOverlayJob || !playlistState.running)
+      );
+      if (msg.data && msg.data.activeJobs) {
+        syncActiveJobsMap(msg.data.activeJobs);
+      }
+      if (jobId) activeJobsMap.delete(jobId);
+      renderActiveJobs();
+      if (!isSecondary) {
+        setJobInFlight(false);
+        hideProgress();
+      }
       appendLog(`ERROR: ${msg.data.message}`);
       break;
+    }
 
     case "playlist_info":
       if (msg.data._cacheKey && currentCacheKey && msg.data._cacheKey !== currentCacheKey) {
@@ -605,11 +937,16 @@ els.downloadVideoBtn.addEventListener("click", () => {
   if (!currentUrl || jobInFlight) return;
   const height = Number(els.videoQuality.value);
   const label = els.videoQuality.selectedOptions[0]?.textContent || `${height}p`;
+  const videoFormat = els.videoFormat.value || "mp4";
   currentJobId = uid();
   setJobInFlight(true);
   chrome.runtime.sendMessage({
-    cmd: "download_video", id: currentJobId,
-    url: currentUrl, height, heightLabel: label,
+    cmd: "download_video",
+    id: currentJobId,
+    url: currentUrl,
+    height,
+    heightLabel: label,
+    videoFormat,
   });
 });
 
@@ -791,14 +1128,23 @@ async function boot() {
       renderInfo(cachedPage.info);
     }
 
-    if (state.currentJobId && state.progress) {
-      currentJobId = state.currentJobId;
-      setJobInFlight(true);
-      renderProgress(state.progress);
-    } else if (state.currentJobId) {
-      currentJobId = state.currentJobId;
-      setJobInFlight(true);
+    if (state.activeJobs && typeof state.activeJobs === "object") {
+      syncActiveJobsMap(state.activeJobs);
     }
+
+    const primaryActiveJob =
+      state.currentJobId && state.activeJobs && !Array.isArray(state.activeJobs)
+        ? state.activeJobs[state.currentJobId]
+        : null;
+    const currentIsOnPage = !!(primaryActiveJob && primaryActiveJob.tabId != null);
+
+    if (state.currentJobId && !currentIsOnPage) {
+      currentJobId = state.currentJobId;
+      setJobInFlight(true);
+      if (state.progress) renderProgress(state.progress);
+    }
+
+    renderActiveJobs();
   }
 
   if (!currentUrl || !/^https?:\/\//i.test(currentUrl)) {

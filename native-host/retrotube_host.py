@@ -26,13 +26,16 @@ Supported "action" values coming from the extension:
 
     probe             -> extract_info(), returns available qualities,
                           subtitle languages, thumbnail, etc.
-    download_video    -> downloads + muxes an MP4 at the requested
-                          max height.
-    download_audio    -> extracts audio at the requested codec/quality.
-    download_subtitle -> downloads (and, if needed, converts) a
-                          subtitle track in the requested format.
-    cancel_job        -> stops a job, deletes any partial file(s) it
-                          had written, and drops it from memory.
+    download_video           -> downloads + muxes video (mp4/mkv/webm) at
+                                 the requested max height or best.
+    download_audio           -> extracts audio at the requested codec/quality.
+    download_subtitle        -> downloads (and, if needed, converts) a
+                                 subtitle track in the requested format.
+    download_direct_subtitle -> downloads a direct .vtt/.srt/.ass/.ttml URL
+                                 with optional headers/cookies and converts
+                                 if needed.
+    cancel_job               -> stops a job, deletes any partial file(s) it
+                                 had written, and drops it from memory.
 
 Downloads run on their own background thread so the main loop stays
 free to accept cancel messages (and new probes) while a transfer is in
@@ -47,10 +50,14 @@ import os
 import re
 import shutil
 import struct
+import subprocess
 import sys
+import tempfile
 import threading
 import time
 import traceback
+import urllib.parse
+import urllib.request
 from pathlib import Path
 
 try:
@@ -119,6 +126,27 @@ THUMBNAIL_EXTS = (".jpg", ".jpeg", ".png", ".webp")
 # source asked for 320 kbps would abort the whole job. Opus is
 # transparent far below this anyway, so higher requests are capped.
 OPUS_MAX_KBPS = 256
+
+VALID_VIDEO_FORMATS = ("mp4", "mkv", "webm")
+VALID_SUB_FORMATS = ("srt", "vtt", "ass")
+
+GENERIC_TITLES = {
+    "index", "master", "playlist", "video", "stream", "media", "audio",
+    "manifest", "chunklist", "untitled",
+}
+
+VIDEO_EXTS = {
+    "mp4", "mkv", "webm", "mov", "m4v", "flv", "avi", "ogv", "3gp", "ts", "m2ts",
+}
+AUDIO_EXTS = {
+    "mp3", "m4a", "opus", "ogg", "oga", "wav", "flac", "aac", "weba", "wma", "mka",
+}
+WINDOWS_RESERVED_NAMES = {
+    "CON", "PRN", "AUX", "NUL",
+    *(f"COM{i}" for i in range(1, 10)),
+    *(f"LPT{i}" for i in range(1, 10)),
+}
+INVALID_FILENAME_CHARS_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]+')
 
 LANG_NAMES = {
     "en": "English", "es": "Spanish", "fr": "French", "de": "German",
@@ -253,6 +281,235 @@ def lang_display_name(code):
     return LANG_NAMES.get(base, code)
 
 
+def resolve_download_dir(raw_dir):
+    """Resolve an optional per-request download directory override.
+    Expands ~, resolves to an absolute path, and creates it if needed.
+    Falls back to DOWNLOAD_DIR when empty or invalid."""
+    if not raw_dir or not isinstance(raw_dir, str) or not raw_dir.strip():
+        return DOWNLOAD_DIR
+    try:
+        candidate = Path(raw_dir.strip()).expanduser().resolve()
+        candidate.mkdir(parents=True, exist_ok=True)
+        return candidate
+    except (OSError, ValueError, RuntimeError):
+        return DOWNLOAD_DIR
+
+
+def resolve_concurrent_fragments(raw_val):
+    """Resolve optional concurrent_fragments override clamped to 1..32,
+    falling back to CONCURRENT_FRAGMENTS."""
+    if raw_val is None or isinstance(raw_val, bool):
+        return CONCURRENT_FRAGMENTS
+    try:
+        return max(1, min(32, int(raw_val)))
+    except (TypeError, ValueError):
+        return CONCURRENT_FRAGMENTS
+
+
+def sanitize_http_headers(raw_headers):
+    """Return a clean dict of non-empty string HTTP headers, or None."""
+    if not isinstance(raw_headers, dict):
+        return None
+    cleaned = {}
+    for k, v in raw_headers.items():
+        if not isinstance(k, str) or v is None:
+            continue
+        key = k.strip()
+        val = str(v).strip()
+        if not key or not val:
+            continue
+        if any(c in key or c in val for c in ("\r", "\n")):
+            continue
+        cleaned[key] = val
+    return cleaned or None
+
+
+def sanitize_filename_stem(text, max_len=150):
+    """Sanitize an untrusted string into a safe filename stem."""
+    if not text or not isinstance(text, str):
+        return ""
+    cleaned = INVALID_FILENAME_CHARS_RE.sub("_", text.strip())
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" .")
+    if not cleaned or set(cleaned) <= {"_", "."}:
+        return ""
+    if cleaned.upper() in WINDOWS_RESERVED_NAMES:
+        cleaned = f"{cleaned}_"
+    # Cap UTF-8 byte length cleanly so we stay within filesystem limits.
+    encoded = cleaned.encode("utf-8")
+    if len(encoded) > max_len:
+        cleaned = encoded[:max_len].decode("utf-8", errors="ignore").rstrip(" .")
+    return cleaned
+
+
+def is_generic_title(title, url=None):
+    """Return True if a yt-dlp extracted title is empty, a generic
+    stream name (index/master/playlist/video/stream/media/audio), or
+    just the raw URL filename stem."""
+    if not title or not isinstance(title, str) or not title.strip():
+        return True
+    norm = title.strip().lower()
+    norm_stem = os.path.splitext(norm)[0]
+    if norm in GENERIC_TITLES or norm_stem in GENERIC_TITLES:
+        return True
+    if url and isinstance(url, str):
+        try:
+            path = urllib.parse.unquote(urllib.parse.urlparse(url).path or "")
+            base = os.path.basename(path).strip().lower()
+            url_stem = os.path.splitext(base)[0].strip().lower()
+            if base and (norm == base or (url_stem and norm == url_stem)):
+                return True
+        except Exception:
+            pass
+    return False
+
+
+def create_temp_cookiefile(cookies):
+    """Write a list of Chrome cookie dicts to a temporary Netscape cookie
+    file and return its path, or None if there are no valid cookies.
+
+    Cookie values are never logged. Callers MUST delete the returned path
+    in a finally block via remove_temp_cookiefile()."""
+    if not isinstance(cookies, list) or not cookies:
+        return None
+
+    lines = []
+    for c in cookies:
+        if not isinstance(c, dict):
+            continue
+        domain = c.get("domain")
+        name = c.get("name")
+        value = c.get("value")
+        if not isinstance(domain, str) or not isinstance(name, str) or value is None:
+            continue
+        domain = domain.strip()
+        name = name.strip()
+        val_str = str(value)
+        path = c.get("path")
+        path_str = path.strip() if isinstance(path, str) and path.strip() else "/"
+        if not domain or not name:
+            continue
+        # Reject control/delimiter chars that could corrupt Netscape format.
+        if any(
+            ch in field
+            for field in (domain, path_str, name, val_str)
+            for ch in ("\t", "\r", "\n")
+        ):
+            continue
+
+        include_subdomains = "TRUE" if domain.startswith(".") else "FALSE"
+        secure = "TRUE" if c.get("secure") else "FALSE"
+        exp = c.get("expirationDate")
+        try:
+            expires = str(int(float(exp))) if exp is not None and float(exp) > 0 else "0"
+        except (TypeError, ValueError):
+            expires = "0"
+
+        domain_col = f"#HttpOnly_{domain}" if c.get("httpOnly") else domain
+        lines.append(
+            f"{domain_col}\t{include_subdomains}\t{path_str}\t{secure}\t{expires}\t{name}\t{val_str}\n"
+        )
+
+    if not lines:
+        return None
+
+    tmp = tempfile.NamedTemporaryFile(
+        mode="w", suffix=".txt", delete=False, encoding="utf-8"
+    )
+    tmp_path = tmp.name
+    try:
+        if os.name != "nt":
+            try:
+                os.chmod(tmp_path, 0o600)
+            except OSError:
+                pass
+        tmp.write("# Netscape HTTP Cookie File\n")
+        tmp.writelines(lines)
+        tmp.flush()
+    except Exception:
+        tmp.close()
+        remove_temp_cookiefile(tmp_path)
+        raise
+    else:
+        tmp.close()
+    return tmp_path
+
+
+def remove_temp_cookiefile(path):
+    """Best-effort deletion of an ephemeral cookie file."""
+    if not path:
+        return
+    try:
+        if os.path.exists(path):
+            os.remove(path)
+    except OSError:
+        pass
+
+
+def build_cookie_header(cookies, url):
+    """Build an HTTP Cookie header string from Chrome cookie dicts that
+    match the target URL's host, path, and scheme. Never logs values."""
+    if not isinstance(cookies, list) or not cookies or not url:
+        return None
+    try:
+        parsed = urllib.parse.urlparse(url)
+    except Exception:
+        return None
+    req_host = (parsed.hostname or "").lower()
+    req_path = parsed.path or "/"
+    is_https = parsed.scheme.lower() == "https"
+    if not req_host:
+        return None
+
+    now = time.time()
+    pairs = []
+    for c in cookies:
+        if not isinstance(c, dict):
+            continue
+        domain = c.get("domain")
+        name = c.get("name")
+        value = c.get("value")
+        if not isinstance(domain, str) or not isinstance(name, str) or value is None:
+            continue
+        c_domain = domain.strip().lower()
+        name_str = name.strip()
+        val_str = str(value)
+        if not c_domain or not name_str:
+            continue
+        if any(ch in name_str or ch in val_str for ch in ("\r", "\n")):
+            continue
+
+        if c.get("secure") and not is_https:
+            continue
+
+        exp = c.get("expirationDate")
+        if exp is not None:
+            try:
+                exp_f = float(exp)
+                if exp_f > 0 and exp_f < now:
+                    continue
+            except (TypeError, ValueError):
+                pass
+
+        if c_domain.startswith("."):
+            bare = c_domain.lstrip(".")
+            if not (req_host == bare or req_host.endswith("." + bare)):
+                continue
+        else:
+            if req_host != c_domain:
+                continue
+
+        c_path = c.get("path")
+        c_path = c_path.strip() if isinstance(c_path, str) and c_path.strip() else "/"
+        if c_path != "/":
+            prefix = c_path if c_path.endswith("/") else c_path + "/"
+            if req_path != c_path and not req_path.startswith(prefix):
+                continue
+
+        pairs.append(f"{name_str}={val_str}")
+
+    return "; ".join(pairs) if pairs else None
+
+
 def _js_runtime_opts():
     """Enable every JS runtime supported by the installed yt-dlp (deno,
     node, bun, quickjs) rather than only deno, plus the hash-verified
@@ -308,8 +565,14 @@ def _make_retry_sleep(job, base, factor, cap):
     return sleep_fn
 
 
-def base_opts(job):
+def base_opts(job, req=None):
     ffmpeg_loc = find_ffmpeg()
+    req = req or {}
+    target_dir = resolve_download_dir(req.get("download_dir"))
+    concurrent_frags = resolve_concurrent_fragments(req.get("concurrent_fragments"))
+    http_headers = sanitize_http_headers(req.get("http_headers"))
+    title_hint = sanitize_filename_stem(req.get("title_hint"))
+    url = req.get("url")
     opts = {
         "quiet": True,
         "no_warnings": True,
@@ -321,7 +584,7 @@ def base_opts(job):
         "noprogress": True,
         "logtostderr": True,
         "logger": _BridgeLogger(job),
-        "outtmpl": OUTTMPL,
+        "outtmpl": str(target_dir / "%(title).150B [%(id)s].%(ext)s"),
         # Download performance & integrity defaults:
         # - concurrent_fragment_downloads + 64KB buffer keep HLS/DASH fast.
         # - skip_unavailable_fragments=False ensures yt-dlp never silently
@@ -329,7 +592,7 @@ def base_opts(job):
         # - exponential retry_sleep_functions let transient 429/503/network
         #   blips and Windows file-access locks recover instead of burning
         #   all retries in milliseconds.
-        "concurrent_fragment_downloads": CONCURRENT_FRAGMENTS,
+        "concurrent_fragment_downloads": concurrent_frags,
         "buffersize": DOWNLOAD_BUFFER_SIZE,
         "retries": 10,
         "fragment_retries": 10,
@@ -345,18 +608,32 @@ def base_opts(job):
         # starts, so a Stop click that lands during the (sometimes
         # slow) extraction phase still takes effect right away instead
         # of waiting for the first progress tick.
-        "match_filter": make_cancel_check(job),
+        "match_filter": make_cancel_check(job, title_hint=title_hint, url=url),
         **_js_runtime_opts(),
     }
+    if http_headers:
+        opts["http_headers"] = http_headers
     if ffmpeg_loc:
         opts["ffmpeg_location"] = ffmpeg_loc
     return opts, ffmpeg_loc
 
 
-def make_cancel_check(job):
+def make_cancel_check(job, title_hint=None, url=None):
+    safe_hint = sanitize_filename_stem(title_hint) if title_hint else ""
+
     def check(info_dict, *, incomplete=False):
         if job["cancel_event"].is_set():
             raise DownloadCancelled("Download cancelled by user.")
+        if (
+            not incomplete
+            and safe_hint
+            and isinstance(info_dict, dict)
+            and is_generic_title(
+                info_dict.get("title"),
+                url or info_dict.get("webpage_url") or info_dict.get("url"),
+            )
+        ):
+            info_dict["title"] = safe_hint
         return None  # None = proceed normally
     return check
 
@@ -858,6 +1135,38 @@ def clamp_subtitle_overlaps(path):
 # Actions
 # --------------------------------------------------------------------
 
+def _detect_media_streams(info):
+    """Return (has_video, has_audio) booleans from a yt-dlp info dict."""
+    formats = info.get("formats") or []
+    entries = formats if formats else [info]
+    has_video = False
+    has_audio = False
+    for f in entries:
+        if not isinstance(f, dict):
+            continue
+        vc = f.get("vcodec")
+        ac = f.get("acodec")
+        ext = (f.get("ext") or "").lower()
+        height = f.get("height")
+        abr = f.get("abr")
+
+        if vc not in (None, "none"):
+            has_video = True
+        elif vc is None and (height or ext in VIDEO_EXTS):
+            has_video = True
+
+        if ac not in (None, "none"):
+            has_audio = True
+        elif ac is None and (
+            abr
+            or ext in AUDIO_EXTS
+            or (vc is None and ext in VIDEO_EXTS)
+            or (vc is None and height)
+        ):
+            has_audio = True
+    return has_video, has_audio
+
+
 def probe(req):
     req_id = req.get("id")
     url = req.get("url")
@@ -869,32 +1178,71 @@ def probe(req):
 
     opts = {
         "quiet": True, "no_warnings": True, "noplaylist": True,
+        # Prevent yt-dlp from crawling dozens/hundreds of entries when a feed,
+        # channel, or playlist URL is probed by mistake; single items still get
+        # full format & subtitle extraction.
+        "extract_flat": "in_playlist",
+        "playlistend": 1,
+        "socket_timeout": 15,
         "noprogress": True, "logtostderr": True,
         "skip_download": True,
         **_js_runtime_opts(),
     }
+    http_headers = sanitize_http_headers(req.get("http_headers"))
+    if http_headers:
+        opts["http_headers"] = http_headers
 
+    cookiefile = create_temp_cookiefile(req.get("cookies"))
+    info = None
+    err = None
     try:
+        if cookiefile:
+            opts["cookiefile"] = cookiefile
         with yt_dlp.YoutubeDL(opts) as ydl:
             info = ydl.extract_info(url, download=False)
     except Exception as e:
-        send_error(req_id, f"Could not read video info: {e}")
+        err = f"Could not read video info: {e}"
+    finally:
+        remove_temp_cookiefile(cookiefile)
+
+    if err is not None:
+        send_error(req_id, err)
+        return
+
+    if not isinstance(info, dict):
+        send_error(req_id, "Could not read media info for this URL.")
+        return
+
+    if info.get("_type") in ("playlist", "multi_video") and req.get("reject_playlist"):
+        send_error(req_id, "URL is a feed or playlist, not a single media item.")
         return
 
     formats = info.get("formats") or []
     heights = sorted({
         f.get("height") for f in formats
-        if f.get("height") and f.get("vcodec") not in (None, "none")
+        if f.get("height") and f.get("vcodec") != "none"
     }, reverse=True)
+    if not heights and info.get("height") and info.get("vcodec") != "none":
+        heights = [info.get("height")]
+
+    has_video, has_audio = _detect_media_streams(info)
+
+    title = info.get("title")
+    raw_hint = req.get("title_hint")
+    hint_text = raw_hint.strip() if isinstance(raw_hint, str) else ""
+    if hint_text and is_generic_title(title, url):
+        title = hint_text
 
     send_message({
         "id": req_id,
         "type": "info",
-        "title": info.get("title"),
+        "title": title,
         "thumbnail": info.get("thumbnail"),
         "duration_string": info.get("duration_string"),
         "extractor": info.get("extractor_key") or info.get("extractor"),
         "video_heights": heights,
+        "has_video": has_video,
+        "has_audio": has_audio,
         "subtitles": collect_subtitles(info),
     })
 
@@ -916,16 +1264,30 @@ def probe_playlist(req):
         "quiet": True, "no_warnings": True,
         "noplaylist": False,          # allow playlist extraction
         "extract_flat": "in_playlist",  # list entries, don't resolve formats
+        "socket_timeout": 15,
         "noprogress": True, "logtostderr": True,
         "skip_download": True,
         **_js_runtime_opts(),
     }
+    http_headers = sanitize_http_headers(req.get("http_headers"))
+    if http_headers:
+        opts["http_headers"] = http_headers
 
+    cookiefile = create_temp_cookiefile(req.get("cookies"))
+    info = None
+    err = None
     try:
+        if cookiefile:
+            opts["cookiefile"] = cookiefile
         with yt_dlp.YoutubeDL(opts) as ydl:
             info = ydl.extract_info(url, download=False)
     except Exception as e:
-        send_error(req_id, f"Could not read playlist info: {e}")
+        err = f"Could not read playlist info: {e}"
+    finally:
+        remove_temp_cookiefile(cookiefile)
+
+    if err is not None:
+        send_error(req_id, err)
         return
 
     # If yt-dlp returned a single video (not a playlist), info won't have
@@ -961,52 +1323,115 @@ def probe_playlist(req):
     })
 
 
+def _normalize_video_format(raw_fmt):
+    if isinstance(raw_fmt, str):
+        norm = raw_fmt.strip().lower()
+        if norm in VALID_VIDEO_FORMATS:
+            return norm
+    return "mp4"
+
+
+def _normalize_video_height(raw_height):
+    """Normalize height to a positive int or None (meaning 'best')."""
+    if raw_height is None or isinstance(raw_height, bool):
+        return None
+    if isinstance(raw_height, str):
+        s = raw_height.strip().lower()
+        if not s or s == "best":
+            return None
+        if s.endswith("p"):
+            s = s[:-1]
+        try:
+            val = int(s)
+            return val if val > 0 else None
+        except ValueError:
+            return None
+    try:
+        val = int(raw_height)
+        return val if val > 0 else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _build_video_format_selector(video_format, height_int):
+    h = f"[height<={height_int}]" if height_int else ""
+    parts = []
+    if video_format == "mp4":
+        parts.extend([
+            f"bestvideo{h}[ext=mp4]+bestaudio[ext=m4a]",
+            f"bestvideo{h}+bestaudio",
+            f"bestvideo{h}",
+        ])
+    elif video_format == "webm":
+        parts.extend([
+            f"bestvideo{h}[ext=webm]+bestaudio[ext=webm]",
+            f"bestvideo{h}[ext=webm]+bestaudio",
+            f"bestvideo{h}+bestaudio",
+            f"bestvideo{h}",
+        ])
+    else:  # mkv
+        parts.extend([
+            f"bestvideo{h}+bestaudio",
+            f"bestvideo{h}",
+        ])
+    if h:
+        parts.append(f"best{h}")
+    parts.append("best")
+    return "/".join(parts)
+
+
 def download_video(req):
     req_id = req.get("id")
     url = req.get("url")
-    height = req.get("height")
-    if not url or not height:
-        send_error(req_id, "download_video requires both 'url' and 'height'.")
+    if not url:
+        send_error(req_id, "download_video requires a 'url'.")
         return
     if not require_ytdlp(req_id):
         return
 
+    video_format = _normalize_video_format(req.get("video_format"))
+    height_int = _normalize_video_height(req.get("height"))
+
     job = register_job(req_id, "video")
-    opts, ffmpeg_loc = base_opts(job)
+    opts, ffmpeg_loc = base_opts(job, req)
     if not ffmpeg_loc:
         unregister_job(req_id)
         send_error(req_id, "ffmpeg was not found. Install it and make sure it's on your PATH.")
         return
 
-    fmt = (
-        f"bestvideo[height<={height}][ext=mp4]+bestaudio[ext=m4a]/"
-        f"bestvideo[height<={height}]+bestaudio/"
-        f"bestvideo[height<={height}]/"
-        f"best[height<={height}]/"
-        f"best"
-    )
+    target_dir = resolve_download_dir(req.get("download_dir"))
+    fmt = _build_video_format_selector(video_format, height_int)
+    suffix = f"_{height_int}p" if height_int else "_best"
     opts.update({
         "format": fmt,
-        "merge_output_format": "mp4",
-        "outtmpl": str(DOWNLOAD_DIR / f"%(title).150B [%(id)s]_{height}p.%(ext)s"),
+        "merge_output_format": video_format,
+        "outtmpl": str(target_dir / f"%(title).150B [%(id)s]{suffix}.%(ext)s"),
         "progress_hooks": [make_progress_hook(req_id, "video", job)],
         "postprocessor_hooks": [make_postprocessor_hook(req_id, job)],
     })
 
+    ext_order = [video_format] + [e for e in VALID_VIDEO_FORMATS if e != video_format]
+
     def work():
         if job["cancel_event"].is_set():
             raise DownloadCancelled("Download cancelled by user.")
-        with yt_dlp.YoutubeDL(opts) as ydl:
-            info = ydl.extract_info(url, download=True)
-            filepath = ydl.prepare_filename(info)
-            base, _ = os.path.splitext(filepath)
-            final = None
-            for ext in ("mp4", "mkv", "webm"):
-                cand = base + "." + ext
-                if os.path.exists(cand):
-                    final = cand
-                    break
-            filepath = final or filepath
+        cookiefile = create_temp_cookiefile(req.get("cookies"))
+        try:
+            if cookiefile:
+                opts["cookiefile"] = cookiefile
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                info = ydl.extract_info(url, download=True)
+                filepath = ydl.prepare_filename(info)
+                base, _ = os.path.splitext(filepath)
+                final = None
+                for ext in ext_order:
+                    cand = base + "." + ext
+                    if os.path.exists(cand):
+                        final = cand
+                        break
+                filepath = final or filepath
+        finally:
+            remove_temp_cookiefile(cookiefile)
         send_message({"id": req_id, "type": "finished", "filepath": filepath})
 
     run_job_in_thread(req_id, work)
@@ -1024,12 +1449,13 @@ def download_audio(req):
         return
 
     job = register_job(req_id, "audio")
-    opts, ffmpeg_loc = base_opts(job)
+    opts, ffmpeg_loc = base_opts(job, req)
     if not ffmpeg_loc:
         unregister_job(req_id)
         send_error(req_id, "ffmpeg was not found. Install it and make sure it's on your PATH.")
         return
 
+    target_dir = resolve_download_dir(req.get("download_dir"))
     preferred_quality = "0" if quality == "best" else str(quality)
     quality_label = "best" if quality == "best" else f"{quality}k"
     if audio_format == "opus" and preferred_quality.isdigit() and int(preferred_quality) > OPUS_MAX_KBPS:
@@ -1046,7 +1472,7 @@ def download_audio(req):
         send_log(notice)
     opts.update({
         "format": "bestaudio/best",
-        "outtmpl": str(DOWNLOAD_DIR / f"%(title).150B [%(id)s]_{quality_label}.%(ext)s"),
+        "outtmpl": str(target_dir / f"%(title).150B [%(id)s]_{quality_label}.%(ext)s"),
         "writethumbnail": write_thumbnail,
         "postprocessors": postprocessors,
         "progress_hooks": [make_progress_hook(req_id, "audio", job)],
@@ -1056,13 +1482,19 @@ def download_audio(req):
     def work():
         if job["cancel_event"].is_set():
             raise DownloadCancelled("Download cancelled by user.")
-        with yt_dlp.YoutubeDL(opts) as ydl:
-            info = ydl.extract_info(url, download=True)
-            base, _ = os.path.splitext(ydl.prepare_filename(info))
-            filepath = f"{base}.{audio_format}"
-            note = audio_quality_note(info, audio_format, quality)
-            if note:
-                send_log(note)
+        cookiefile = create_temp_cookiefile(req.get("cookies"))
+        try:
+            if cookiefile:
+                opts["cookiefile"] = cookiefile
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                info = ydl.extract_info(url, download=True)
+                base, _ = os.path.splitext(ydl.prepare_filename(info))
+                filepath = f"{base}.{audio_format}"
+                note = audio_quality_note(info, audio_format, quality)
+                if note:
+                    send_log(note)
+        finally:
+            remove_temp_cookiefile(cookiefile)
         send_message({"id": req_id, "type": "finished", "filepath": filepath})
 
     run_job_in_thread(req_id, work)
@@ -1085,7 +1517,7 @@ def download_subtitle(req):
         return
 
     job = register_job(req_id, "subtitles")
-    opts, ffmpeg_loc = base_opts(job)
+    opts, ffmpeg_loc = base_opts(job, req)
     if not ffmpeg_loc:
         unregister_job(req_id)
         send_error(req_id, "ffmpeg was not found. Install it and make sure it's on your PATH.")
@@ -1109,23 +1541,305 @@ def download_subtitle(req):
     def work():
         if job["cancel_event"].is_set():
             raise DownloadCancelled("Download cancelled by user.")
-        with yt_dlp.YoutubeDL(opts) as ydl:
-            info = ydl.extract_info(url, download=True)
-            base, _ = os.path.splitext(ydl.prepare_filename(info))
-            filepath = f"{base}.{lang}.{sub_format}"
-            if os.path.exists(filepath):
-                pass
-            elif os.path.exists(f"{base}.{lang}.srt"):
-                filepath = f"{base}.{lang}.srt"
-            elif os.path.exists(f"{base}.{lang}.vtt"):
-                filepath = f"{base}.{lang}.vtt"
-            elif os.path.exists(f"{base}.{lang}.ass"):
-                filepath = f"{base}.{lang}.ass"
-            elif os.path.exists(f"{base}.{lang}.ttml"):
-                filepath = f"{base}.{lang}.ttml"
+        cookiefile = create_temp_cookiefile(req.get("cookies"))
+        try:
+            if cookiefile:
+                opts["cookiefile"] = cookiefile
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                info = ydl.extract_info(url, download=True)
+                base, _ = os.path.splitext(ydl.prepare_filename(info))
+                filepath = f"{base}.{lang}.{sub_format}"
+                if os.path.exists(filepath):
+                    pass
+                elif os.path.exists(f"{base}.{lang}.srt"):
+                    filepath = f"{base}.{lang}.srt"
+                elif os.path.exists(f"{base}.{lang}.vtt"):
+                    filepath = f"{base}.{lang}.vtt"
+                elif os.path.exists(f"{base}.{lang}.ass"):
+                    filepath = f"{base}.{lang}.ass"
+                elif os.path.exists(f"{base}.{lang}.ttml"):
+                    filepath = f"{base}.{lang}.ttml"
+        finally:
+            remove_temp_cookiefile(cookiefile)
 
         clamp_subtitle_overlaps(filepath)
         send_message({"id": req_id, "type": "finished", "filepath": filepath})
+
+    run_job_in_thread(req_id, work)
+
+
+def _detect_subtitle_ext(url, content_type=None, head_bytes=b"", fallback="srt"):
+    """Infer the source subtitle extension from URL path, Content-Type,
+    or leading file bytes."""
+    ext_map = {
+        "vtt": "vtt",
+        "webvtt": "vtt",
+        "srt": "srt",
+        "ass": "ass",
+        "ssa": "ass",
+        "ttml": "ttml",
+        "dfxp": "ttml",
+        "sbv": "sbv",
+        "lrc": "lrc",
+    }
+    try:
+        path = urllib.parse.urlparse(url).path or ""
+        url_ext = os.path.splitext(path)[1].lstrip(".").lower()
+        if url_ext in ext_map:
+            return ext_map[url_ext]
+    except Exception:
+        pass
+
+    ct = (content_type or "").lower()
+    if "vtt" in ct:
+        return "vtt"
+    if "subrip" in ct or "x-srt" in ct or "text/srt" in ct:
+        return "srt"
+    if "ttml" in ct:
+        return "ttml"
+    if "x-ssa" in ct or "x-ass" in ct:
+        return "ass"
+
+    if head_bytes:
+        try:
+            text = head_bytes.decode("utf-8-sig", errors="ignore").lstrip()
+            upper = text.upper()
+            if upper.startswith("WEBVTT"):
+                return "vtt"
+            if "[SCRIPT INFO]" in upper:
+                return "ass"
+            if "<TT" in upper and ("</TT>" in upper or "XMLNS" in upper or "<BODY" in upper or "<P" in upper):
+                return "ttml"
+            if "-->" in text:
+                return "srt"
+        except Exception:
+            pass
+
+    return fallback
+
+
+def _safe_sub_lang(raw_lang):
+    if not isinstance(raw_lang, str):
+        return "und"
+    cleaned = re.sub(r"[^A-Za-z0-9_-]+", "_", raw_lang.strip()).strip("._-")
+    return cleaned[:32] if cleaned else "und"
+
+
+def _normalize_sub_format(raw_fmt):
+    if isinstance(raw_fmt, str):
+        norm = raw_fmt.strip().lower()
+        if norm in VALID_SUB_FORMATS:
+            return norm
+    return "srt"
+
+
+def download_direct_subtitle(req):
+    """Download a direct subtitle URL (<track> or sniffed .vtt/.srt/.ass/.ttml)
+    via urllib.request with forwarded headers/cookies, convert via ffmpeg
+    if needed, clamp cue overlaps, and save to <target_dir>/<safe_title>.<lang>.<sub_format>."""
+    req_id = req.get("id")
+    url = req.get("url")
+    if not url:
+        send_error(req_id, "download_direct_subtitle requires a 'url'.")
+        return
+
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme.lower() not in ("http", "https"):
+        send_error(req_id, "download_direct_subtitle only supports http/https URLs.")
+        return
+
+    lang = _safe_sub_lang(req.get("lang") or req.get("sub_lang") or "und")
+    sub_format = _normalize_sub_format(req.get("sub_format"))
+    target_dir = resolve_download_dir(req.get("download_dir"))
+    http_headers = sanitize_http_headers(req.get("http_headers")) or {}
+    cookies = req.get("cookies")
+
+    safe_title = sanitize_filename_stem(req.get("title_hint"))
+    if not safe_title:
+        url_base = os.path.basename(urllib.parse.unquote(parsed.path or ""))
+        safe_title = sanitize_filename_stem(os.path.splitext(url_base)[0])
+    if not safe_title:
+        safe_title = "subtitle"
+
+    job = register_job(req_id, "subtitles")
+
+    def work():
+        src_tmp_path = None
+        conv_tmp_path = None
+        final_path = str(target_dir / f"{safe_title}.{lang}.{sub_format}")
+        try:
+            if job["cancel_event"].is_set():
+                raise DownloadCancelled("Download cancelled by user.")
+
+            req_headers = dict(http_headers)
+            cookie_hdr = build_cookie_header(cookies, url)
+            if cookie_hdr and not any(k.lower() == "cookie" for k in req_headers):
+                req_headers["Cookie"] = cookie_hdr
+
+            send_message({
+                "id": req_id,
+                "type": "progress",
+                "status": "downloading",
+                "stage": "subtitles",
+                "percent": 0,
+                "speed": None,
+                "eta": None,
+            })
+
+            request = urllib.request.Request(url, headers=req_headers)
+            last_sent = time.monotonic()
+            downloaded = 0
+
+            with urllib.request.urlopen(request, timeout=30) as resp:
+                resp_headers = getattr(resp, "headers", None)
+                content_type = resp_headers.get("Content-Type") if resp_headers else None
+                content_length = None
+                if resp_headers:
+                    raw_cl = resp_headers.get("Content-Length")
+                    try:
+                        content_length = int(raw_cl) if raw_cl else None
+                    except (TypeError, ValueError):
+                        content_length = None
+
+                first_chunk = resp.read(16384)
+                if job["cancel_event"].is_set():
+                    raise DownloadCancelled("Download cancelled by user.")
+
+                src_ext = _detect_subtitle_ext(
+                    url, content_type=content_type, head_bytes=first_chunk, fallback=sub_format
+                )
+
+                src_tmp = tempfile.NamedTemporaryFile(
+                    mode="wb",
+                    prefix=".retrotube_sub_",
+                    suffix=f".{src_ext}",
+                    dir=str(target_dir),
+                    delete=False,
+                )
+                src_tmp_path = src_tmp.name
+                job["tmp_files"].add(src_tmp_path)
+
+                with src_tmp:
+                    chunk = first_chunk
+                    while chunk:
+                        if job["cancel_event"].is_set():
+                            raise DownloadCancelled("Download cancelled by user.")
+                        src_tmp.write(chunk)
+                        downloaded += len(chunk)
+                        now = time.monotonic()
+                        if now - last_sent >= PROGRESS_INTERVAL_SEC:
+                            last_sent = now
+                            pct = (downloaded / content_length * 100) if content_length else None
+                            send_message({
+                                "id": req_id,
+                                "type": "progress",
+                                "status": "downloading",
+                                "stage": "subtitles",
+                                "percent": pct,
+                                "speed": None,
+                                "eta": None,
+                            })
+                        chunk = resp.read(16384)
+
+            if job["cancel_event"].is_set():
+                raise DownloadCancelled("Download cancelled by user.")
+
+            send_message({
+                "id": req_id,
+                "type": "progress",
+                "status": "processing",
+                "stage": "finalizing",
+                "percent": 100,
+                "speed": None,
+                "eta": None,
+            })
+
+            if src_ext == sub_format:
+                try:
+                    os.replace(src_tmp_path, final_path)
+                except OSError:
+                    shutil.move(src_tmp_path, final_path)
+                src_tmp_path = None
+            else:
+                ffmpeg_loc = find_ffmpeg()
+                if not ffmpeg_loc:
+                    raise RuntimeError(
+                        "ffmpeg was not found. Install it and make sure it's on your PATH."
+                    )
+                conv_tmp = tempfile.NamedTemporaryFile(
+                    mode="wb",
+                    prefix=".retrotube_sub_conv_",
+                    suffix=f".{sub_format}",
+                    dir=str(target_dir),
+                    delete=False,
+                )
+                conv_tmp_path = conv_tmp.name
+                conv_tmp.close()
+                job["tmp_files"].add(conv_tmp_path)
+
+                proc = subprocess.Popen(
+                    [
+                        ffmpeg_loc,
+                        "-y",
+                        "-hide_banner",
+                        "-loglevel",
+                        "error",
+                        "-i",
+                        src_tmp_path,
+                        conv_tmp_path,
+                    ],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.PIPE,
+                )
+                stderr_bytes = b""
+                while True:
+                    if job["cancel_event"].is_set():
+                        proc.terminate()
+                        try:
+                            proc.communicate(timeout=3)
+                        except subprocess.TimeoutExpired:
+                            proc.kill()
+                            proc.communicate()
+                        raise DownloadCancelled("Download cancelled by user.")
+                    try:
+                        _, stderr_bytes = proc.communicate(timeout=0.05)
+                        break
+                    except subprocess.TimeoutExpired:
+                        continue
+
+                if proc.returncode != 0:
+                    err_text = (stderr_bytes or b"").decode("utf-8", errors="replace").strip()
+                    raise RuntimeError(
+                        f"ffmpeg subtitle conversion failed: {err_text or f'exit {proc.returncode}'}"
+                    )
+
+                if job["cancel_event"].is_set():
+                    raise DownloadCancelled("Download cancelled by user.")
+
+                try:
+                    os.replace(conv_tmp_path, final_path)
+                except OSError:
+                    shutil.move(conv_tmp_path, final_path)
+                conv_tmp_path = None
+
+            if job["cancel_event"].is_set():
+                try:
+                    if os.path.exists(final_path):
+                        os.remove(final_path)
+                except OSError:
+                    pass
+                raise DownloadCancelled("Download cancelled by user.")
+
+            clamp_subtitle_overlaps(final_path)
+        finally:
+            for p in (src_tmp_path, conv_tmp_path):
+                if p and os.path.exists(p):
+                    try:
+                        os.remove(p)
+                    except OSError:
+                        pass
+
+        send_message({"id": req_id, "type": "finished", "filepath": final_path})
 
     run_job_in_thread(req_id, work)
 
@@ -1160,9 +1874,32 @@ ACTIONS = {
     "download_video": download_video,
     "download_audio": download_audio,
     "download_subtitle": download_subtitle,
+    "download_direct_subtitle": download_direct_subtitle,
     "cancel_job": cancel_job,
     "ping": ping,
 }
+
+
+# Actions that do blocking network extraction and must run off the main
+# stdio loop thread so they never freeze downloads, cancels, or other probes.
+THREADED_ACTIONS = {"probe", "probe_playlist"}
+
+
+def _dispatch_action(action, handler, req):
+    if action in THREADED_ACTIONS:
+        def runner():
+            try:
+                handler(req)
+            except Exception as e:
+                send_error(req.get("id"), f"Unhandled error: {e}\n{traceback.format_exc()}")
+        t = threading.Thread(target=runner, daemon=True)
+        t.start()
+        return t
+    try:
+        handler(req)
+    except Exception as e:
+        send_error(req.get("id"), f"Unhandled error: {e}\n{traceback.format_exc()}")
+    return None
 
 
 # --------------------------------------------------------------------
@@ -1188,10 +1925,7 @@ def main():
             send_error(req.get("id"), f"Unknown action: {action}")
             continue
 
-        try:
-            handler(req)
-        except Exception as e:
-            send_error(req.get("id"), f"Unhandled error: {e}\n{traceback.format_exc()}")
+        _dispatch_action(action, handler, req)
 
 
 if __name__ == "__main__":
