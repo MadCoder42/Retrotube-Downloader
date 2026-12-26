@@ -82,7 +82,7 @@ DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
 
 # Output filename template. ".150B" caps the title at 150 bytes so we
 # don't blow past filesystem filename limits on long video titles.
-OUTTMPL = str(DOWNLOAD_DIR / "%(title).150B [%(id)s].%(ext)s")
+OUTTMPL = str(DOWNLOAD_DIR / "%(title).150B.%(ext)s")
 
 
 def _parse_concurrent_fragments():
@@ -584,7 +584,7 @@ def base_opts(job, req=None):
         "noprogress": True,
         "logtostderr": True,
         "logger": _BridgeLogger(job),
-        "outtmpl": str(target_dir / "%(title).150B [%(id)s].%(ext)s"),
+        "outtmpl": str(target_dir / "%(title).150B.%(ext)s"),
         # Download performance & integrity defaults:
         # - concurrent_fragment_downloads + 64KB buffer keep HLS/DASH fast.
         # - skip_unavailable_fragments=False ensures yt-dlp never silently
@@ -1401,11 +1401,11 @@ def download_video(req):
 
     target_dir = resolve_download_dir(req.get("download_dir"))
     fmt = _build_video_format_selector(video_format, height_int)
-    suffix = f"_{height_int}p" if height_int else "_best"
+    suffix = f"_{height_int}p" if height_int else ""
     opts.update({
         "format": fmt,
         "merge_output_format": video_format,
-        "outtmpl": str(target_dir / f"%(title).150B [%(id)s]{suffix}.%(ext)s"),
+        "outtmpl": str(target_dir / f"%(title).150B{suffix}.%(ext)s"),
         "progress_hooks": [make_progress_hook(req_id, "video", job)],
         "postprocessor_hooks": [make_postprocessor_hook(req_id, job)],
     })
@@ -1457,14 +1457,14 @@ def download_audio(req):
 
     target_dir = resolve_download_dir(req.get("download_dir"))
     preferred_quality = "0" if quality == "best" else str(quality)
-    quality_label = "best" if quality == "best" else f"{quality}k"
+    quality_suffix = "" if (quality == "best" or audio_format == "wav") else f"_{quality}k"
     if audio_format == "opus" and preferred_quality.isdigit() and int(preferred_quality) > OPUS_MAX_KBPS:
         send_log(
             f"Opus is capped at {OPUS_MAX_KBPS} kbps: higher rates fail on mono "
             "sources and add nothing audible."
         )
         quality = preferred_quality = str(OPUS_MAX_KBPS)
-        quality_label = f"{OPUS_MAX_KBPS}k"
+        quality_suffix = f"_{OPUS_MAX_KBPS}k"
     postprocessors, write_thumbnail, notice = build_audio_postprocessors(
         audio_format, preferred_quality
     )
@@ -1472,7 +1472,7 @@ def download_audio(req):
         send_log(notice)
     opts.update({
         "format": "bestaudio/best",
-        "outtmpl": str(target_dir / f"%(title).150B [%(id)s]_{quality_label}.%(ext)s"),
+        "outtmpl": str(target_dir / f"%(title).150B{quality_suffix}.%(ext)s"),
         "writethumbnail": write_thumbnail,
         "postprocessors": postprocessors,
         "progress_hooks": [make_progress_hook(req_id, "audio", job)],

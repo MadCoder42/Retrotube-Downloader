@@ -316,17 +316,15 @@ offering a clean source format; it's confirmed reliable on YouTube, and
 falls back gracefully (with those standard caveats) on sites that only
 expose a rolling-style track.
 
-**About filenames:** video and audio files are named
-`<title> [id]_<quality>.<ext>` — e.g. `My Video [xyz123]_720p.mp4` or
-`My Video [xyz123]_192k.mp3` — so you can tell which quality a file is
-at a glance, and downloading the same video at two different qualities
-never overwrites either one. Subtitle files use the plain
-`<title> [id].<lang>.<ext>` base (no quality suffix, since a subtitle
-track isn't tied to one quality, and no format tag either) so they
-still share the video's core name for media players that auto-detect
-subtitles sitting next to a video file. Downloading the same subtitle
-in multiple formats (e.g. SRT then ASS) keeps every format as its own
-file rather than the later one deleting the earlier one.
+**About filenames:** video and audio files use `<title>_<quality>.<ext>`
+when a specific quality/bitrate is chosen — e.g. `My Video_720p.mp4` or
+`My Song_192k.mp3` — and plain `<title>.<ext>` when **Best available**
+(or lossless WAV) is selected, without appending media IDs or `_best`.
+Subtitle files use `<title>.<lang>.<ext>` (no quality suffix or format
+tag) so they match the video's core name for media players that
+auto-detect subtitles sitting next to a video file. Downloading the same
+subtitle in multiple formats (e.g. SRT then ASS) keeps every format as
+its own file rather than the later one deleting the earlier one.
 
 ---
 
