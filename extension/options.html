@@ -172,26 +172,74 @@
       <section id="sec-privacy" class="settings-section" aria-labelledby="heading-privacy">
         <div class="section-head">
           <h2 id="heading-privacy">Authentication &amp; privacy</h2>
-          <p class="section-desc">Forward session cookies only when downloading streams that require a browser login.</p>
+          <p class="section-desc">Forward session cookies only when downloading streams that require a browser login, and control local network stream access.</p>
         </div>
 
-        <div class="setting-row">
-          <div class="setting-copy">
-            <label class="setting-title" for="sendCookies">Send browser cookies for protected streams</label>
-            <p class="setting-hint">Enable if a site requires sign-in or returns HTTP 401/403 when fetching media.</p>
+        <div class="setting-list">
+          <div class="setting-row">
+            <div class="setting-copy">
+              <label class="setting-title" for="sendCookies">Send browser cookies for protected streams</label>
+              <p class="setting-hint">Enable if a site requires sign-in or returns HTTP 401/403 when fetching media. Requests optional browser cookie access only when turned on.</p>
+            </div>
+            <button type="button" id="sendCookies" class="power-switch" role="switch" aria-checked="false">
+              <span class="power-switch-track"><span class="power-switch-thumb"></span></span>
+            </button>
           </div>
-          <button type="button" id="sendCookies" class="power-switch" role="switch" aria-checked="false">
-            <span class="power-switch-track"><span class="power-switch-thumb"></span></span>
-          </button>
-        </div>
 
-        <div class="privacy-callout">
-          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
-            <path d="M12 8v4" />
-            <line x1="12" y1="16" x2="12.01" y2="16" />
-          </svg>
-          <p><strong>Local-only handling:</strong> Off by default. When enabled, cookies for the active media domain are written to a restricted (<code>0600</code>) temporary file strictly for the running job, are never logged, and are deleted immediately when the job finishes, fails, or is cancelled.</p>
+          <div id="cookiePermNotice" class="perm-notice hidden" role="status" aria-live="polite">
+            <div class="perm-notice-copy">
+              <strong>Cookie permission required</strong>
+              <span>Cookie forwarding is enabled, but RetroTube does not currently have browser permission to read cookies.</span>
+            </div>
+            <div class="perm-notice-actions">
+              <button type="button" id="grantCookiePermBtn" class="retro-btn primary perm-btn">Grant permission</button>
+              <button type="button" id="disableCookieBtn" class="retro-btn ghost perm-btn">Turn off</button>
+            </div>
+          </div>
+          <p id="cookiePermFeedback" class="field-error hidden" role="alert"></p>
+
+          <div id="cookieDomainsBlock" class="privacy-subsection">
+            <div class="subsection-head">
+              <label class="setting-title" for="cookieDomainInput">Cookie allowed domains (optional)</label>
+              <p class="setting-hint">Restrict cookie forwarding strictly to trusted sites and their subdomains.</p>
+            </div>
+
+            <div class="domain-add-row">
+              <input
+                id="cookieDomainInput"
+                type="text"
+                class="retro-input"
+                placeholder="example.com or https://sub.site.org/watch"
+                autocomplete="off"
+                spellcheck="false"
+                aria-label="Allowed domain for cookies"
+              />
+              <button type="button" id="addCookieDomainBtn" class="retro-btn primary">Add domain</button>
+            </div>
+            <p id="cookieDomainFeedback" class="field-error hidden" role="alert"></p>
+
+            <div id="cookieDomainList" class="domain-list" aria-live="polite"></div>
+            <p id="cookieDomainEmpty" class="empty-hint">Empty = send cookies for any active site when enabled. Add domains to restrict cookie forwarding strictly to trusted sites.</p>
+          </div>
+
+          <div class="privacy-callout">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+              <path d="M12 8v4" />
+              <line x1="12" y1="16" x2="12.01" y2="16" />
+            </svg>
+            <p><strong>Local-only handling:</strong> Off by default. When enabled, cookies for the active media domain are written to a restricted (<code>0600</code>) temporary file strictly for the running job, are never logged, and are deleted immediately when the job finishes, fails, or is cancelled.</p>
+          </div>
+
+          <div class="setting-row">
+            <div class="setting-copy">
+              <label class="setting-title" for="allowLanUrls">Allow local network (LAN) streams</label>
+              <p class="setting-hint">Off by default to protect local services (SSRF). Enable only if downloading from local servers like Plex, Jellyfin, or NAS.</p>
+            </div>
+            <button type="button" id="allowLanUrls" class="power-switch" role="switch" aria-checked="false">
+              <span class="power-switch-track"><span class="power-switch-thumb"></span></span>
+            </button>
+          </div>
         </div>
       </section>
 

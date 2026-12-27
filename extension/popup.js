@@ -8,7 +8,13 @@
  * ---------------------------------------------------------------------
  */
 
-const { DEFAULT_SETTINGS, normalizeSettings } = globalThis.RetroTubeSettings;
+const {
+  DEFAULT_SETTINGS,
+  normalizeSettings,
+  normalizeCacheUrl,
+  isValidHttpUrl,
+  isLikelyPlaylistUrl,
+} = globalThis.RetroTubeSettings;
 
 const $ = (sel) => document.querySelector(sel);
 
@@ -126,22 +132,19 @@ let jobInFlight = false;
 let currentJobId = null;
 let probingInfo = false;
 let probingPlaylist = false;
+let playlistProbed = false;
 let currentSettings = normalizeSettings(DEFAULT_SETTINGS);
 const activeJobsMap = new Map();
+const activeJobRows = new Map();
 const systemDarkQuery = window.matchMedia("(prefers-color-scheme: dark)");
 
-const YOUTUBE_HOSTS = new Set([
-  "youtube.com",
-  "www.youtube.com",
-  "m.youtube.com",
-  "music.youtube.com",
-  "youtu.be",
-]);
+const PLAYLIST_PAGE_SIZE = 100;
 
 let playlistState = {
   detected: false,
   info: null,
   entries: [],
+  renderedCount: 0,
   running: false,
   currentIndex: -1,
   completedCount: 0,
@@ -230,26 +233,12 @@ function setChipGroupDisabled(container, disabled) {
 /* ------------------------------------------------------------------ */
 /* URL / Refresh helpers                                               */
 /* ------------------------------------------------------------------ */
-function normalizeCacheUrl(rawUrl) {
-  if (!rawUrl || typeof rawUrl !== "string") return "";
-  try {
-    const u = new URL(rawUrl);
-    u.hash = "";
-    if (YOUTUBE_HOSTS.has(u.hostname.toLowerCase())) {
-      u.searchParams.delete("t");
-    }
-    return u.toString();
-  } catch (e) {
-    return rawUrl;
-  }
-}
-
 function isProbing() {
   return probingInfo || probingPlaylist;
 }
 
 function updateRefreshButton() {
-  const isHttp = !!(currentUrl && /^https?:\/\//i.test(currentUrl));
+  const isHttp = isValidHttpUrl(currentUrl);
   const probing = isProbing();
   const busy = probing || jobInFlight || playlistState.running;
   els.refreshBtn.disabled = !isHttp || busy;
@@ -288,6 +277,7 @@ function resetProbeDisplay() {
   playlistState.detected = false;
   playlistState.info = null;
   playlistState.entries = [];
+  playlistState.renderedCount = 0;
   els.playlistDot.classList.add("hidden");
   els.playlistInfo.classList.add("hidden");
   els.playlistEntryList.classList.add("hidden");
@@ -540,6 +530,22 @@ function switchToTab(tabName) {
     b.setAttribute("aria-selected", String(match));
   });
   els.panels.forEach((p) => p.classList.toggle("hidden", p.dataset.panel !== tabName));
+
+  if (
+    tabName === "playlist" &&
+    !playlistProbed &&
+    !probingPlaylist &&
+    !playlistState.running &&
+    isValidHttpUrl(currentUrl)
+  ) {
+    probingPlaylist = true;
+    els.playlistInfo.classList.add("hidden");
+    els.playlistEntryList.classList.add("hidden");
+    els.playlistNone.classList.remove("hidden");
+    els.playlistNone.textContent = "Probing playlist…";
+    send("probe_playlist", { url: currentUrl });
+    updateRefreshButton();
+  }
 }
 
 els.tabs.forEach((btn, idx) => {
@@ -594,14 +600,84 @@ function renderPlaylistInfo(info) {
   els.playlistMeta.textContent = bits.join(" · ") || "—";
 }
 
+function createPlaylistEntryRow(entry, index) {
+  const div = document.createElement("div");
+  div.className = "playlist-entry";
+  div.dataset.index = String(index);
+
+  if (playlistState.running) {
+    if (index < playlistState.completedCount) {
+      div.classList.add("entry-done");
+    } else if (index === playlistState.currentIndex) {
+      div.classList.add("entry-current");
+    }
+  }
+
+  const idxSpan = document.createElement("span");
+  idxSpan.className = "entry-index";
+  idxSpan.textContent = String(index + 1).padStart(2, "0");
+
+  const titleSpan = document.createElement("span");
+  titleSpan.className = "entry-title";
+  titleSpan.textContent = entry.title || `Video ${index + 1}`;
+  titleSpan.title = entry.title || "";
+
+  const durSpan = document.createElement("span");
+  durSpan.className = "entry-duration";
+  durSpan.textContent = entry.duration_string || "";
+
+  div.appendChild(idxSpan);
+  div.appendChild(titleSpan);
+  div.appendChild(durSpan);
+  return div;
+}
+
+function renderNextPlaylistChunk() {
+  const existingMore = els.playlistEntryList.querySelector(".playlist-show-more");
+  if (existingMore) existingMore.remove();
+
+  const entries = playlistState.entries;
+  const start = playlistState.renderedCount;
+  const end = Math.min(entries.length, start + PLAYLIST_PAGE_SIZE);
+  if (start >= end) return;
+
+  const frag = document.createDocumentFragment();
+  for (let i = start; i < end; i++) {
+    frag.appendChild(createPlaylistEntryRow(entries[i], i));
+  }
+  playlistState.renderedCount = end;
+
+  const remaining = entries.length - end;
+  if (remaining > 0) {
+    const moreBtn = document.createElement("button");
+    moreBtn.type = "button";
+    moreBtn.className = "retro-btn ghost playlist-show-more";
+    moreBtn.style.width = "100%";
+    moreBtn.style.minHeight = "30px";
+    moreBtn.style.padding = "5px 10px";
+    moreBtn.style.border = "none";
+    moreBtn.style.borderTop = "1px solid var(--border)";
+    moreBtn.style.borderRadius = "0";
+    moreBtn.style.fontSize = "var(--text-sm)";
+    moreBtn.textContent = `Show more (${remaining} remaining)`;
+    moreBtn.addEventListener("click", () => {
+      renderNextPlaylistChunk();
+    });
+    frag.appendChild(moreBtn);
+  }
+
+  els.playlistEntryList.appendChild(frag);
+}
+
 function renderPlaylistEntries(entries) {
-  playlistState.entries = entries;
+  playlistState.entries = Array.isArray(entries) ? entries : [];
+  playlistState.renderedCount = 0;
   playlistState.detected = true;
   els.playlistEntryList.innerHTML = "";
   els.playlistEntryList.classList.remove("hidden");
   els.playlistNone.classList.add("hidden");
 
-  if (!entries || entries.length === 0) {
+  if (playlistState.entries.length === 0) {
     els.playlistDot.classList.add("hidden");
     els.playlistNone.classList.remove("hidden");
     els.playlistNone.textContent = "No videos found in this playlist.";
@@ -610,38 +686,16 @@ function renderPlaylistEntries(entries) {
   }
 
   els.playlistDot.classList.remove("hidden");
-
-  entries.forEach((entry, i) => {
-    const div = document.createElement("div");
-    div.className = "playlist-entry";
-    div.dataset.index = i;
-
-    const idxSpan = document.createElement("span");
-    idxSpan.className = "entry-index";
-    idxSpan.textContent = String(i + 1).padStart(2, "0");
-
-    const titleSpan = document.createElement("span");
-    titleSpan.className = "entry-title";
-    titleSpan.textContent = entry.title || `Video ${i + 1}`;
-    titleSpan.title = entry.title || "";
-
-    const durSpan = document.createElement("span");
-    durSpan.className = "entry-duration";
-    durSpan.textContent = entry.duration_string || "";
-
-    div.appendChild(idxSpan);
-    div.appendChild(titleSpan);
-    div.appendChild(durSpan);
-    els.playlistEntryList.appendChild(div);
-  });
-
+  renderNextPlaylistChunk();
   els.downloadPlaylistBtn.disabled = playlistState.running;
 }
 
 function updatePlaylistEntryStates(currentIndex, completedCount) {
   const items = els.playlistEntryList.querySelectorAll(".playlist-entry");
+  if (!items || items.length === 0) return;
   items.forEach((item) => {
     const idx = Number(item.dataset.index);
+    if (!Number.isFinite(idx)) return;
     item.classList.remove("entry-done", "entry-current");
     if (idx < completedCount) {
       item.classList.add("entry-done");
@@ -698,11 +752,12 @@ function renderInfo(info) {
   else if (info.duration_string) metaBits.push(info.duration_string);
   els.videoMeta.textContent = metaBits.join(" · ") || "—";
 
-  if (info.thumbnail) {
+  if (info.thumbnail && isValidHttpUrl(info.thumbnail)) {
     els.thumb.src = info.thumbnail;
     els.thumb.classList.remove("hidden");
     els.thumbPlaceholder.classList.add("hidden");
   } else {
+    els.thumb.removeAttribute("src");
     els.thumb.classList.add("hidden");
     els.thumbPlaceholder.classList.remove("hidden");
   }
@@ -903,6 +958,50 @@ function upsertActiveJobFromProgress(data) {
   activeJobsMap.set(data.id, existing);
 }
 
+function createActiveJobRow(jobId) {
+  const row = document.createElement("div");
+  row.className = "active-job-row";
+  row.dataset.jobId = jobId;
+
+  const top = document.createElement("div");
+  top.className = "active-job-top";
+
+  const badge = document.createElement("span");
+  badge.className = "active-job-badge";
+
+  const label = document.createElement("span");
+  label.className = "active-job-label";
+
+  const pct = document.createElement("span");
+  pct.className = "active-job-pct";
+
+  const stopBtn = document.createElement("button");
+  stopBtn.type = "button";
+  stopBtn.className = "active-job-stop";
+  stopBtn.textContent = "\u25a0";
+  stopBtn.title = "Cancel this download";
+  stopBtn.setAttribute("aria-label", "Cancel download");
+  stopBtn.addEventListener("click", () => {
+    stopBtn.disabled = true;
+    chrome.runtime.sendMessage({ cmd: "cancel_job", id: uid(), jobId });
+  });
+
+  top.appendChild(badge);
+  top.appendChild(label);
+  top.appendChild(pct);
+  top.appendChild(stopBtn);
+
+  const bar = document.createElement("div");
+  bar.className = "active-job-bar";
+  const fill = document.createElement("div");
+  fill.className = "active-job-fill";
+  bar.appendChild(fill);
+
+  row.appendChild(top);
+  row.appendChild(bar);
+  return { row, badge, label, pct, fill, stopBtn };
+}
+
 function renderActiveJobs() {
   const secondary = [];
   for (const job of activeJobsMap.values()) {
@@ -911,70 +1010,54 @@ function renderActiveJobs() {
     secondary.push(job);
   }
 
+  const secondaryIds = new Set(secondary.map((j) => j.id));
+  for (const [id, refs] of activeJobRows.entries()) {
+    if (!secondaryIds.has(id)) {
+      refs.row.remove();
+      activeJobRows.delete(id);
+    }
+  }
+
   if (secondary.length === 0) {
     els.activeJobsSection.classList.add("hidden");
-    els.activeJobsList.innerHTML = "";
     return;
   }
 
   els.activeJobsSection.classList.remove("hidden");
-  els.activeJobsTitle.textContent =
+  const titleText =
     secondary.length === 1
       ? "Active on-page download (1)"
       : `Active on-page downloads (${secondary.length})`;
-  els.activeJobsList.innerHTML = "";
+  if (els.activeJobsTitle.textContent !== titleText) {
+    els.activeJobsTitle.textContent = titleText;
+  }
 
   for (const job of secondary) {
-    const row = document.createElement("div");
-    row.className = "active-job-row";
+    let refs = activeJobRows.get(job.id);
+    if (!refs) {
+      refs = createActiveJobRow(job.id);
+      activeJobRows.set(job.id, refs);
+      els.activeJobsList.appendChild(refs.row);
+    }
 
-    const top = document.createElement("div");
-    top.className = "active-job-top";
+    const badgeText = formatJobKindBadge(job.kind);
+    const labelText = deriveJobLabel(job);
+    const isStopping = job.stage === "stopping" || job.status === "stopping";
+    const pctText = isStopping
+      ? "Stopping…"
+      : job.percent != null
+        ? `${job.percent.toFixed(0)}%`
+        : formatStageLabel(job.stage || "run");
+    const fillWidth = `${job.percent != null ? job.percent : 0}%`;
 
-    const badge = document.createElement("span");
-    badge.className = "active-job-badge";
-    badge.textContent = formatJobKindBadge(job.kind);
-
-    const label = document.createElement("span");
-    label.className = "active-job-label";
-    label.textContent = deriveJobLabel(job);
-    label.title = deriveJobLabel(job);
-
-    const pct = document.createElement("span");
-    pct.className = "active-job-pct";
-    pct.textContent =
-      job.stage === "stopping"
-        ? "Stopping…"
-        : job.percent != null
-          ? `${job.percent.toFixed(0)}%`
-          : formatStageLabel(job.stage || "run");
-
-    const stopBtn = document.createElement("button");
-    stopBtn.type = "button";
-    stopBtn.className = "active-job-stop";
-    stopBtn.textContent = "\u25a0";
-    stopBtn.title = "Cancel this download";
-    stopBtn.setAttribute("aria-label", "Cancel download");
-    stopBtn.addEventListener("click", () => {
-      stopBtn.disabled = true;
-      chrome.runtime.sendMessage({ cmd: "cancel_job", id: uid(), jobId: job.id });
-    });
-
-    top.appendChild(badge);
-    top.appendChild(label);
-    top.appendChild(pct);
-    top.appendChild(stopBtn);
-
-    const bar = document.createElement("div");
-    bar.className = "active-job-bar";
-    const fill = document.createElement("div");
-    fill.className = "active-job-fill";
-    fill.style.width = `${job.percent != null ? job.percent : 0}%`;
-    bar.appendChild(fill);
-
-    row.appendChild(top);
-    row.appendChild(bar);
-    els.activeJobsList.appendChild(row);
+    if (refs.badge.textContent !== badgeText) refs.badge.textContent = badgeText;
+    if (refs.label.textContent !== labelText) {
+      refs.label.textContent = labelText;
+      refs.label.title = labelText;
+    }
+    if (refs.pct.textContent !== pctText) refs.pct.textContent = pctText;
+    if (refs.fill.style.width !== fillWidth) refs.fill.style.width = fillWidth;
+    if (isStopping && !refs.stopBtn.disabled) refs.stopBtn.disabled = true;
   }
 }
 
@@ -1075,6 +1158,7 @@ chrome.runtime.onMessage.addListener((msg) => {
             }
           } else if (msg.data._probeKind === "playlist") {
             probingPlaylist = false;
+            playlistProbed = true;
             if (!playlistState.detected) {
               els.playlistNone.classList.remove("hidden");
               els.playlistNone.textContent = "Could not probe playlist. Click refresh to retry.";
@@ -1102,6 +1186,7 @@ chrome.runtime.onMessage.addListener((msg) => {
     case "playlist_info":
       if (msg.data._cacheKey && currentCacheKey && msg.data._cacheKey !== currentCacheKey) break;
       probingPlaylist = false;
+      playlistProbed = true;
       if (msg.data.is_playlist === false) {
         playlistState.detected = false;
         els.playlistDot.classList.add("hidden");
@@ -1249,11 +1334,12 @@ els.downloadPlaylistBtn.addEventListener("click", () => {
 });
 
 els.refreshBtn.addEventListener("click", async () => {
-  if (!currentUrl || !/^https?:\/\//i.test(currentUrl)) return;
+  if (!isValidHttpUrl(currentUrl)) return;
   if (isProbing() || jobInFlight || playlistState.running) return;
 
   probingInfo = true;
   probingPlaylist = true;
+  playlistProbed = false;
   resetProbeDisplay();
   updateRefreshButton();
 
@@ -1294,6 +1380,7 @@ async function boot() {
       state.playlist.entries.length > 0
     );
     if (runningOnThisPage) {
+      playlistProbed = true;
       renderPlaylistInfo(state.playlist.info);
       renderPlaylistEntries(state.playlist.entries);
       showPlaylistProgress({
@@ -1305,6 +1392,7 @@ async function boot() {
       setJobInFlight(true);
       switchToTab("playlist");
     } else if (cachedPage && cachedPage.playlist) {
+      playlistProbed = true;
       if (cachedPage.playlist.is_playlist) {
         renderPlaylistInfo(cachedPage.playlist.info);
         renderPlaylistEntries(cachedPage.playlist.entries || []);
@@ -1341,7 +1429,7 @@ async function boot() {
     renderActiveJobs();
   }
 
-  if (!currentUrl || !/^https?:\/\//i.test(currentUrl)) {
+  if (!isValidHttpUrl(currentUrl)) {
     els.videoTitle.textContent = "Open a video page first";
     els.videoMeta.textContent = "This tab has no http(s) URL to probe";
     renderQualityChips(els.videoQualityChips, [], null, () => {}, "Navigate to a video page to start");
@@ -1351,6 +1439,10 @@ async function boot() {
 
   const hasCachedInfo = !!(cachedPage && cachedPage.info);
   const hasCachedPlaylist = !!(cachedPage && cachedPage.playlist);
+  const isPlaylistRunningHere = !!(
+    state?.playlist?.status === "running" &&
+    normalizeCacheUrl(state.playlist.url) === currentCacheKey
+  );
 
   if (!hasCachedInfo) {
     probingInfo = true;
@@ -1360,12 +1452,15 @@ async function boot() {
     }
   }
 
-  if (
-    !hasCachedPlaylist &&
-    !(state?.playlist?.status === "running" && normalizeCacheUrl(state.playlist.url) === currentCacheKey)
-  ) {
-    probingPlaylist = true;
-    if (!probing.playlist) {
+  if (!hasCachedPlaylist && !isPlaylistRunningHere) {
+    if (probing.playlist) {
+      probingPlaylist = true;
+      els.playlistNone.classList.remove("hidden");
+      els.playlistNone.textContent = "Probing playlist…";
+    } else if (isLikelyPlaylistUrl(currentUrl)) {
+      probingPlaylist = true;
+      els.playlistNone.classList.remove("hidden");
+      els.playlistNone.textContent = "Probing playlist…";
       send("probe_playlist", { url: currentUrl });
     }
   }

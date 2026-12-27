@@ -22,6 +22,8 @@
     visibilityMode: "playing",
     excludedDomains: Object.freeze([]),
     sendCookies: false,
+    cookieAllowedDomains: Object.freeze([]),
+    allowLanUrls: false,
     defaultVideoFormat: "mp4",
     defaultVideoQuality: "best",
     defaultAudioFormat: "mp3",
@@ -142,6 +144,32 @@
     "3g2",
     "wmv",
   ]);
+
+  const YOUTUBE_HOSTS = new Set([
+    "youtube.com",
+    "www.youtube.com",
+    "m.youtube.com",
+    "music.youtube.com",
+    "youtu.be",
+  ]);
+
+  const PLAYLIST_ANY_SEGMENTS = new Set([
+    "playlist",
+    "playlists",
+    "sets",
+    "album",
+    "albums",
+    "collections",
+  ]);
+
+  const PLAYLIST_TERMINAL_SEGMENTS = new Set([
+    "tracks",
+    "videos",
+    "streams",
+    "releases",
+  ]);
+
+  const MAX_REDACTED_FALLBACK_LEN = 120;
 
   const KNOWN_EXTRACTOR_HOSTS = [
     "youtube.com",
@@ -321,6 +349,23 @@
         ? src.sendCookies
         : DEFAULT_SETTINGS.sendCookies;
 
+    const cookieAllowedDomains = [];
+    const seenCookieDomains = new Set();
+    if (Array.isArray(src.cookieAllowedDomains)) {
+      for (let i = 0; i < src.cookieAllowedDomains.length; i++) {
+        const d = normalizeDomain(src.cookieAllowedDomains[i]);
+        if (d && !seenCookieDomains.has(d)) {
+          seenCookieDomains.add(d);
+          cookieAllowedDomains.push(d);
+        }
+      }
+    }
+
+    const allowLanUrls =
+      typeof src.allowLanUrls === "boolean"
+        ? src.allowLanUrls
+        : DEFAULT_SETTINGS.allowLanUrls;
+
     const rawVideoFmt =
       typeof src.defaultVideoFormat === "string"
         ? src.defaultVideoFormat.trim().toLowerCase()
@@ -383,6 +428,8 @@
       visibilityMode,
       excludedDomains,
       sendCookies,
+      cookieAllowedDomains,
+      allowLanUrls,
       defaultVideoFormat,
       defaultVideoQuality,
       defaultAudioFormat,
@@ -609,6 +656,157 @@
     return false;
   }
 
+  /**
+   * Returns true iff rawUrl is a string parsing to an http: or https: URL
+   * with a non-empty hostname.
+   *
+   * @param {string} rawUrl
+   * @returns {boolean}
+   */
+  function isValidHttpUrl(rawUrl) {
+    if (typeof rawUrl !== "string") return false;
+    const trimmed = rawUrl.trim();
+    if (!trimmed) return false;
+    try {
+      const parsed = new URL(trimmed);
+      return (
+        (parsed.protocol === "http:" || parsed.protocol === "https:") &&
+        typeof parsed.hostname === "string" &&
+        parsed.hostname.length > 0
+      );
+    } catch (_err) {
+      return false;
+    }
+  }
+
+  /**
+   * Canonicalizes a URL for page/probe caching: trims whitespace, clears
+   * URL hash, and strips YouTube timestamp query parameter ("t").
+   * Falls back to the trimmed rawUrl string or "" on invalid input.
+   *
+   * @param {string} rawUrl
+   * @returns {string}
+   */
+  function normalizeCacheUrl(rawUrl) {
+    if (typeof rawUrl !== "string") return "";
+    const trimmed = rawUrl.trim();
+    if (!trimmed) return "";
+    try {
+      const parsed = new URL(trimmed);
+      parsed.hash = "";
+      if (YOUTUBE_HOSTS.has((parsed.hostname || "").toLowerCase())) {
+        parsed.searchParams.delete("t");
+      }
+      return parsed.toString();
+    } catch (_err) {
+      return trimmed;
+    }
+  }
+
+  /**
+   * Returns true for valid http(s) URLs that indicate a playlist, channel,
+   * set, album, or collection (e.g., query param "list", or path segments
+   * like /playlist, /playlists, /sets/, /channel/, /@, /user/, /c/, /album/,
+   * /albums/, /tracks, /videos, /streams, /releases, or YouTube /watch with
+   * list=). Returns false for plain single videos/tracks without list= or
+   * arbitrary non-playlist pages.
+   *
+   * @param {string} rawUrl
+   * @returns {boolean}
+   */
+  function isLikelyPlaylistUrl(rawUrl) {
+    if (!isValidHttpUrl(rawUrl)) return false;
+
+    let parsed;
+    try {
+      parsed = new URL(rawUrl.trim());
+    } catch (_err) {
+      return false;
+    }
+
+    // Explicit non-empty "list" query parameter (e.g. YouTube /watch?v=...&list=..., /playlist?list=...)
+    const listParam = parsed.searchParams.get("list");
+    if (typeof listParam === "string" && listParam.trim().length > 0) {
+      return true;
+    }
+
+    const pathname = (parsed.pathname || "/").toLowerCase();
+    const segs = pathname.split("/").filter(Boolean);
+    if (segs.length === 0) return false;
+
+    // Collection segments anywhere in path: /playlist, /playlists, /sets/, /album/, /albums/, /collections
+    for (let i = 0; i < segs.length; i++) {
+      if (PLAYLIST_ANY_SEGMENTS.has(segs[i])) {
+        return true;
+      }
+    }
+
+    // Handle-based channel/profile routes (/@handle, /@handle/videos, etc.),
+    // excluding single-item routes such as TikTok /@creator/video/<id> or /@creator/photo/<id>.
+    if (segs[0].startsWith("@") && segs[0].length > 1) {
+      if (
+        segs.length >= 3 &&
+        (segs[1] === "video" || segs[1] === "photo" || segs[1] === "status")
+      ) {
+        return false;
+      }
+      return true;
+    }
+
+    // Channel / user / showcase routes with a target segment
+    for (let i = 0; i < segs.length - 1; i++) {
+      if (segs[i] === "channel" || segs[i] === "user" || segs[i] === "showcase") {
+        return true;
+      }
+    }
+
+    // Root-level /c/<channel> (e.g. YouTube custom channel URLs)
+    if (segs[0] === "c" && segs.length >= 2) {
+      return true;
+    }
+
+    // Terminal collection tabs: /tracks, /videos, /streams, /releases
+    const lastSeg = segs[segs.length - 1];
+    if (PLAYLIST_TERMINAL_SEGMENTS.has(lastSeg)) {
+      return true;
+    }
+
+    return false;
+  }
+
+  /**
+   * Redacts sensitive parts of a URL before logging:
+   *   - For valid http(s) URLs: returns origin + pathname + (search ? "?<redacted>" : "")
+   *     (strips user:pass credentials, query parameter values, and hash).
+   *   - Otherwise: safely truncates and returns without throwing.
+   *
+   * @param {string} rawUrl
+   * @returns {string}
+   */
+  function redactUrlForLog(rawUrl) {
+    if (typeof rawUrl !== "string") return "";
+    const trimmed = rawUrl.trim();
+    if (!trimmed) return "";
+
+    try {
+      const parsed = new URL(trimmed);
+      if (
+        (parsed.protocol === "http:" || parsed.protocol === "https:") &&
+        typeof parsed.hostname === "string" &&
+        parsed.hostname.length > 0
+      ) {
+        return parsed.origin + parsed.pathname + (parsed.search ? "?<redacted>" : "");
+      }
+    } catch (_err) {
+      // Fall through to safe fallback truncation below
+    }
+
+    const clean = trimmed.replace(/[\r\n]+/g, " ");
+    return clean.length > MAX_REDACTED_FALLBACK_LEN
+      ? clean.slice(0, MAX_REDACTED_FALLBACK_LEN) + "..."
+      : clean;
+  }
+
   const api = {
     DEFAULT_SETTINGS,
     normalizeSettings,
@@ -617,6 +815,10 @@
     classifyMediaUrl,
     isKnownExtractorHost,
     isFeedOrCollectionUrl,
+    isValidHttpUrl,
+    normalizeCacheUrl,
+    isLikelyPlaylistUrl,
+    redactUrlForLog,
   };
 
   root.RetroTubeSettings = api;

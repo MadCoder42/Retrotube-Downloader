@@ -31,6 +31,16 @@ const els = {
   domainEmpty: $("#domainEmpty"),
 
   sendCookies: $("#sendCookies"),
+  cookiePermNotice: $("#cookiePermNotice"),
+  grantCookiePermBtn: $("#grantCookiePermBtn"),
+  disableCookieBtn: $("#disableCookieBtn"),
+  cookiePermFeedback: $("#cookiePermFeedback"),
+  cookieDomainInput: $("#cookieDomainInput"),
+  addCookieDomainBtn: $("#addCookieDomainBtn"),
+  cookieDomainFeedback: $("#cookieDomainFeedback"),
+  cookieDomainList: $("#cookieDomainList"),
+  cookieDomainEmpty: $("#cookieDomainEmpty"),
+  allowLanUrls: $("#allowLanUrls"),
 
   defaultVideoFormatGroup: $("#defaultVideoFormatGroup"),
   defaultVideoQuality: $("#defaultVideoQuality"),
@@ -48,6 +58,7 @@ const els = {
 };
 
 let currentSettings = normalizeSettings(DEFAULT_SETTINGS);
+let hasCookiePermission = false;
 let saveBadgeTimer = null;
 let dirDebounceTimer = null;
 let isSavingLocally = false;
@@ -129,12 +140,77 @@ function isSwitchChecked(btn) {
 }
 
 /* ------------------------------------------------------------------ */
+/* Optional cookies permission helpers                                 */
+/* ------------------------------------------------------------------ */
+function setCookiePermFeedback(msg) {
+  if (!msg) {
+    els.cookiePermFeedback.textContent = "";
+    els.cookiePermFeedback.classList.add("hidden");
+  } else {
+    els.cookiePermFeedback.textContent = msg;
+    els.cookiePermFeedback.classList.remove("hidden");
+  }
+}
+
+function syncCookiePermissionNotice(settings = currentSettings) {
+  const needsGrant = Boolean(settings.sendCookies) && !hasCookiePermission;
+  els.cookiePermNotice.classList.toggle("hidden", !needsGrant);
+}
+
+async function checkCookiePermission() {
+  if (!chrome.permissions || typeof chrome.permissions.contains !== "function") {
+    hasCookiePermission = false;
+    syncCookiePermissionNotice();
+    return false;
+  }
+  try {
+    hasCookiePermission = Boolean(
+      await chrome.permissions.contains({ permissions: ["cookies"] })
+    );
+  } catch (_err) {
+    hasCookiePermission = false;
+  }
+  syncCookiePermissionNotice();
+  return hasCookiePermission;
+}
+
+async function requestCookiePermission() {
+  if (!chrome.permissions || typeof chrome.permissions.request !== "function") {
+    return false;
+  }
+  try {
+    const granted = Boolean(
+      await chrome.permissions.request({ permissions: ["cookies"] })
+    );
+    hasCookiePermission = granted;
+    syncCookiePermissionNotice();
+    return granted;
+  } catch (_err) {
+    hasCookiePermission = false;
+    syncCookiePermissionNotice();
+    return false;
+  }
+}
+
+async function revokeCookiePermission() {
+  if (!chrome.permissions || typeof chrome.permissions.remove !== "function") {
+    return;
+  }
+  try {
+    await chrome.permissions.remove({ permissions: ["cookies"] });
+  } catch (_err) {
+    // Ignore if already removed or browser disallows removal.
+  }
+  await checkCookiePermission();
+}
+
+/* ------------------------------------------------------------------ */
 /* Render settings to DOM                                              */
 /* ------------------------------------------------------------------ */
-function renderExcludedDomains(domains) {
-  els.domainList.innerHTML = "";
+function renderDomainChipList(listEl, emptyEl, domains, onRemove) {
+  listEl.innerHTML = "";
   const list = Array.isArray(domains) ? domains : [];
-  els.domainEmpty.classList.toggle("hidden", list.length > 0);
+  emptyEl.classList.toggle("hidden", list.length > 0);
 
   for (const domain of list) {
     const chip = document.createElement("span");
@@ -149,15 +225,34 @@ function renderExcludedDomains(domains) {
     removeBtn.textContent = "\u00d7";
     removeBtn.title = `Remove ${domain}`;
     removeBtn.setAttribute("aria-label", `Remove ${domain}`);
-    removeBtn.addEventListener("click", () => {
-      const next = currentSettings.excludedDomains.filter((d) => d !== domain);
-      updateSettings({ excludedDomains: next });
-    });
+    removeBtn.addEventListener("click", () => onRemove(domain));
 
     chip.appendChild(text);
     chip.appendChild(removeBtn);
-    els.domainList.appendChild(chip);
+    listEl.appendChild(chip);
   }
+}
+
+function renderExcludedDomains(domains) {
+  renderDomainChipList(els.domainList, els.domainEmpty, domains, (domain) => {
+    const next = currentSettings.excludedDomains.filter((d) => d !== domain);
+    updateSettings({ excludedDomains: next });
+  });
+}
+
+function renderCookieAllowedDomains(domains) {
+  renderDomainChipList(
+    els.cookieDomainList,
+    els.cookieDomainEmpty,
+    domains,
+    (domain) => {
+      const current = Array.isArray(currentSettings.cookieAllowedDomains)
+        ? currentSettings.cookieAllowedDomains
+        : [];
+      const next = current.filter((d) => d !== domain);
+      updateSettings({ cookieAllowedDomains: next });
+    }
+  );
 }
 
 function renderAll(settings, { skipFocusedInputs = false } = {}) {
@@ -170,6 +265,9 @@ function renderAll(settings, { skipFocusedInputs = false } = {}) {
   renderExcludedDomains(settings.excludedDomains);
 
   setSwitch(els.sendCookies, settings.sendCookies);
+  syncCookiePermissionNotice(settings);
+  renderCookieAllowedDomains(settings.cookieAllowedDomains);
+  setSwitch(els.allowLanUrls, Boolean(settings.allowLanUrls));
 
   setGroupValue(els.defaultVideoFormatGroup, settings.defaultVideoFormat);
   els.defaultVideoQuality.value = settings.defaultVideoQuality;
@@ -259,6 +357,53 @@ els.domainInput.addEventListener("keydown", (e) => {
 });
 
 /* ------------------------------------------------------------------ */
+/* Cookie allowed domains input                                        */
+/* ------------------------------------------------------------------ */
+function setCookieDomainError(msg) {
+  if (!msg) {
+    els.cookieDomainFeedback.textContent = "";
+    els.cookieDomainFeedback.classList.add("hidden");
+  } else {
+    els.cookieDomainFeedback.textContent = msg;
+    els.cookieDomainFeedback.classList.remove("hidden");
+  }
+}
+
+function handleAddCookieDomain() {
+  const raw = els.cookieDomainInput.value.trim();
+  if (!raw) {
+    setCookieDomainError("Enter a domain name or URL (e.g. example.com).");
+    return;
+  }
+  const normalized = normalizeDomain(raw);
+  if (!normalized || (!normalized.includes(".") && normalized !== "localhost")) {
+    setCookieDomainError("Could not parse a valid domain name.");
+    return;
+  }
+  const existing = Array.isArray(currentSettings.cookieAllowedDomains)
+    ? currentSettings.cookieAllowedDomains
+    : [];
+  if (existing.includes(normalized)) {
+    setCookieDomainError(`"${normalized}" is already in the cookie allowlist.`);
+    els.cookieDomainInput.select();
+    return;
+  }
+  setCookieDomainError("");
+  els.cookieDomainInput.value = "";
+  updateSettings({ cookieAllowedDomains: [...existing, normalized] });
+}
+
+els.addCookieDomainBtn.addEventListener("click", handleAddCookieDomain);
+els.cookieDomainInput.addEventListener("keydown", (e) => {
+  if (e.key === "Enter") {
+    e.preventDefault();
+    handleAddCookieDomain();
+  } else {
+    setCookieDomainError("");
+  }
+});
+
+/* ------------------------------------------------------------------ */
 /* Sidebar Scroll-Spy                                                  */
 /* ------------------------------------------------------------------ */
 function setActiveSideLink(sectionId) {
@@ -299,7 +444,59 @@ function bindSwitch(btn, key) {
 
 bindSwitch(els.overlayEnabled, "overlayEnabled");
 bindSwitch(els.headlessAudioDock, "headlessAudioDock");
-bindSwitch(els.sendCookies, "sendCookies");
+bindSwitch(els.allowLanUrls, "allowLanUrls");
+
+els.sendCookies.addEventListener("click", async () => {
+  const wantEnabled = !isSwitchChecked(els.sendCookies);
+  setCookiePermFeedback("");
+
+  if (wantEnabled) {
+    const granted = await requestCookiePermission();
+    if (!granted) {
+      setSwitch(els.sendCookies, false);
+      if (currentSettings.sendCookies) {
+        await updateSettings({ sendCookies: false });
+      }
+      setCookiePermFeedback(
+        "Cookie permission was denied. RetroTube will not read or forward browser cookies."
+      );
+      return;
+    }
+    await updateSettings({ sendCookies: true });
+  } else {
+    await updateSettings({ sendCookies: false });
+    await revokeCookiePermission();
+  }
+});
+
+els.grantCookiePermBtn.addEventListener("click", async () => {
+  setCookiePermFeedback("");
+  const granted = await requestCookiePermission();
+  if (granted) {
+    flashSaved("Permission granted");
+  } else {
+    setCookiePermFeedback(
+      "Cookie permission was not granted. Grant permission or turn off cookie forwarding."
+    );
+  }
+});
+
+els.disableCookieBtn.addEventListener("click", async () => {
+  setCookiePermFeedback("");
+  await updateSettings({ sendCookies: false });
+  await revokeCookiePermission();
+});
+
+if (chrome.permissions && chrome.permissions.onAdded) {
+  chrome.permissions.onAdded.addListener(() => {
+    checkCookiePermission();
+  });
+}
+if (chrome.permissions && chrome.permissions.onRemoved) {
+  chrome.permissions.onRemoved.addListener(() => {
+    checkCookiePermission();
+  });
+}
 
 bindSegmented(els.iconPositionGroup, "iconPosition");
 bindSegmented(els.visibilityModeGroup, "visibilityMode");
@@ -363,12 +560,18 @@ els.quickThemeToggle.addEventListener("click", () => {
   updateSettings({ theme: currentlyLight ? "dark" : "light" });
 });
 
-els.resetBtn.addEventListener("click", () => {
+els.resetBtn.addEventListener("click", async () => {
   setDomainError("");
+  setCookieDomainError("");
+  setCookiePermFeedback("");
   els.domainInput.value = "";
+  els.cookieDomainInput.value = "";
   const defaults = normalizeSettings(DEFAULT_SETTINGS);
   renderAll(defaults);
-  persistSettings(defaults, "Reset");
+  await persistSettings(defaults, "Reset");
+  if (hasCookiePermission) {
+    await revokeCookiePermission();
+  }
 });
 
 /* ------------------------------------------------------------------ */
@@ -380,6 +583,7 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
   if (changes.retrotubeSettings) {
     currentSettings = normalizeSettings(changes.retrotubeSettings.newValue);
     renderAll(currentSettings, { skipFocusedInputs: true });
+    checkCookiePermission();
     return;
   }
 
@@ -410,6 +614,7 @@ async function boot() {
       });
 
   currentSettings = merged;
+  await checkCookiePermission();
   renderAll(currentSettings);
 }
 

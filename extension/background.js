@@ -28,20 +28,47 @@ const KEEP_ALIVE_ALARM = "retrotube-keepalive";
 const PLAYLIST_COOLDOWN_ALARM = "retrotube-playlist-cooldown";
 const SETTINGS_STORAGE_KEY = "retrotubeSettings";
 
+const STATE_STORAGE_KEY = "retrotubeState";
+const PAGE_CACHE_STORAGE_KEY = "retrotubePageCache";
+const LOG_STORAGE_KEY = "retrotubeLog";
+
 const MAX_CACHE_ENTRIES = 30;
 const MAX_SNIFFED_PER_FRAME = 40;
 const MIN_MEDIA_BYTES = 30 * 1024; // Ignore tiny <30KB video/audio responses
 const MAX_PENDING_HEADERS = 500;
 const PENDING_HEADER_TTL_MS = 60 * 1000;
 const MEDIA_PROBE_TIMEOUT_MS = 20 * 1000;
+const PUSH_SNIFFED_DEBOUNCE_MS = 150;
+const PAGE_CACHE_PERSIST_DEBOUNCE_MS = 250;
+const LOG_PERSIST_DEBOUNCE_MS = 300;
 
-const YOUTUBE_HOSTS = new Set([
-  "youtube.com",
-  "www.youtube.com",
-  "m.youtube.com",
-  "music.youtube.com",
-  "youtu.be",
+const EXTENSION_ONLY_CMDS = new Set([
+  "get_state",
+  "probe",
+  "refresh_page",
+  "download_video",
+  "download_audio",
+  "download_subtitle",
+  "probe_playlist",
+  "start_playlist",
+  "stop_playlist",
+  "cancel_job",
+  "reconnect",
 ]);
+
+const CONTENT_SCRIPT_CMDS = new Set([
+  "get_frame_media",
+  "probe_media",
+  "start_media_download",
+  "cancel_media_job",
+  "exclude_domain",
+  "open_options",
+]);
+
+const WEB_REQUEST_FILTER = {
+  urls: ["<all_urls>"],
+  types: ["media", "xmlhttprequest", "other", "sub_frame", "object"],
+};
 
 const STREAM_KIND_PRIORITY = {
   hls: 0,
@@ -64,6 +91,7 @@ async function loadSettings() {
   } catch (_err) {
     currentSettings = RTSettings.normalizeSettings();
   }
+  syncWebRequestSniffer();
 }
 
 const settingsReady = loadSettings();
@@ -71,6 +99,7 @@ const settingsReady = loadSettings();
 chrome.storage.onChanged.addListener((changes, areaName) => {
   if (areaName === "local" && changes[SETTINGS_STORAGE_KEY]) {
     currentSettings = RTSettings.normalizeSettings(changes[SETTINGS_STORAGE_KEY].newValue);
+    syncWebRequestSniffer();
   }
 });
 
@@ -82,31 +111,88 @@ function uid() {
   return (crypto.randomUUID && crypto.randomUUID()) || String(Date.now() + Math.random());
 }
 
-function normalizeCacheUrl(rawUrl) {
-  if (!rawUrl || typeof rawUrl !== "string") return "";
-  try {
-    const u = new URL(rawUrl);
-    u.hash = "";
-    if (YOUTUBE_HOSTS.has(u.hostname.toLowerCase())) {
-      u.searchParams.delete("t");
-    }
-    return u.toString();
-  } catch (_err) {
-    return rawUrl;
-  }
-}
-
 function sanitizeHttpHeaders(headers) {
   if (!headers || typeof headers !== "object") return {};
   const clean = {};
   for (const [k, v] of Object.entries(headers)) {
-    if (typeof v !== "string" || !v.trim()) continue;
+    if (typeof v !== "string") continue;
+    const trimmed = v.trim();
+    if (!trimmed || /[\r\n]/.test(trimmed)) continue;
     const lower = k.toLowerCase();
-    if (lower === "referer") clean.Referer = v.trim();
-    else if (lower === "origin") clean.Origin = v.trim();
-    else if (lower === "user-agent") clean["User-Agent"] = v.trim();
+    if (lower === "referer") clean.Referer = trimmed;
+    else if (lower === "origin") clean.Origin = trimmed;
+    else if (lower === "user-agent") clean["User-Agent"] = trimmed;
   }
   return clean;
+}
+
+function getTrustedSenderUrl(sender) {
+  const candidates = [
+    sender && typeof sender.url === "string" ? sender.url : "",
+    sender && sender.tab && typeof sender.tab.url === "string" ? sender.tab.url : "",
+  ];
+  for (const candidate of candidates) {
+    if (RTSettings.isValidHttpUrl(candidate)) return candidate;
+  }
+  return "";
+}
+
+function getUrlOrigin(rawUrl) {
+  if (!RTSettings.isValidHttpUrl(rawUrl)) return "";
+  try {
+    return new URL(rawUrl).origin;
+  } catch (_err) {
+    return "";
+  }
+}
+
+function getTrustedSenderOrigins(sender) {
+  const origins = new Set();
+  if (sender && typeof sender.url === "string") {
+    const origin = getUrlOrigin(sender.url);
+    if (origin) origins.add(origin);
+  }
+  if (sender && sender.tab && typeof sender.tab.url === "string") {
+    const origin = getUrlOrigin(sender.tab.url);
+    if (origin) origins.add(origin);
+  }
+  return origins;
+}
+
+function sanitizeContentScriptHeaders(rawHeaders, sender) {
+  const clean = sanitizeHttpHeaders(rawHeaders);
+  const trustedOrigins = getTrustedSenderOrigins(sender);
+  const out = {};
+
+  if (clean.Referer) {
+    const refOrigin = getUrlOrigin(clean.Referer);
+    if (refOrigin && trustedOrigins.has(refOrigin)) {
+      out.Referer = clean.Referer;
+    }
+  }
+  if (clean.Origin) {
+    const origOrigin = getUrlOrigin(clean.Origin);
+    if (origOrigin && trustedOrigins.has(origOrigin)) {
+      out.Origin = origOrigin;
+    }
+  }
+  if (clean["User-Agent"]) {
+    out["User-Agent"] = clean["User-Agent"];
+  }
+  return out;
+}
+
+function redactUrlsInText(text) {
+  if (typeof text !== "string" || !text) return "";
+  return text.replace(/https?:\/\/[^\s"'<>)\]]+/gi, (rawMatch) => {
+    let urlPart = rawMatch;
+    let suffix = "";
+    while (urlPart.length > 8 && /[.,;:]$/.test(urlPart)) {
+      suffix = urlPart.slice(-1) + suffix;
+      urlPart = urlPart.slice(0, -1);
+    }
+    return RTSettings.redactUrlForLog(urlPart) + suffix;
+  });
 }
 
 function extractResponseHeader(headers, name) {
@@ -160,7 +246,7 @@ function hasRunningWork() {
 }
 
 function startKeepAlive() {
-  chrome.alarms.create(KEEP_ALIVE_ALARM, { periodInMinutes: 0.4 });
+  chrome.alarms.create(KEEP_ALIVE_ALARM, { periodInMinutes: 0.5 });
 }
 
 function stopKeepAlive() {
@@ -193,23 +279,41 @@ chrome.alarms.onAlarm.addListener((alarm) => {
 /* Optional Cookie Resolution (opt-in via settings.sendCookies)        */
 /* ------------------------------------------------------------------ */
 
+async function hasCookiesPermission() {
+  if (!chrome.permissions || typeof chrome.permissions.contains !== "function") {
+    return !!(chrome.cookies && typeof chrome.cookies.getAll === "function");
+  }
+  try {
+    return await chrome.permissions.contains({ permissions: ["cookies"] });
+  } catch (_err) {
+    return false;
+  }
+}
+
+function isCookieDomainAllowed(rawUrl) {
+  if (!RTSettings.isValidHttpUrl(rawUrl)) return false;
+  const allowlist = currentSettings.cookieAllowedDomains;
+  if (!Array.isArray(allowlist) || allowlist.length === 0) return true;
+  return RTSettings.isDomainExcluded(rawUrl, allowlist);
+}
+
 async function resolveCookiesForUrl(url, refererUrl) {
   if (!currentSettings.sendCookies) return undefined;
+  if (!(await hasCookiesPermission())) return undefined;
   if (!chrome.cookies || typeof chrome.cookies.getAll !== "function") return undefined;
 
   const urlsToQuery = [];
-  if (typeof url === "string" && /^https?:\/\//i.test(url)) {
-    urlsToQuery.push(url);
-  }
-  if (typeof refererUrl === "string" && /^https?:\/\//i.test(refererUrl)) {
+  const seenHosts = new Set();
+  for (const candidate of [url, refererUrl]) {
+    if (!isCookieDomainAllowed(candidate)) continue;
     try {
-      const u1 = urlsToQuery[0] ? new URL(urlsToQuery[0]).hostname : "";
-      const u2 = new URL(refererUrl).hostname;
-      if (u2 && u2 !== u1) {
-        urlsToQuery.push(refererUrl);
+      const host = new URL(candidate).hostname.toLowerCase();
+      if (host && !seenHosts.has(host)) {
+        seenHosts.add(host);
+        urlsToQuery.push(candidate);
       }
     } catch (_err) {
-      /* ignore malformed referer */
+      /* ignore malformed candidate */
     }
   }
   if (urlsToQuery.length === 0) return undefined;
@@ -245,6 +349,7 @@ async function resolveCookiesForUrl(url, refererUrl) {
 function applySettingsToPayload(payload, extras = {}) {
   const out = { ...payload };
   out.concurrent_fragments = currentSettings.concurrentFragments;
+  out.allow_lan = !!currentSettings.allowLanUrls;
   if (currentSettings.downloadDir) {
     out.download_dir = currentSettings.downloadDir;
   }
@@ -271,6 +376,47 @@ const sniffedMediaByTab = new Map();
 const tabHostnames = new Map();
 // requestId -> { headers, ts }
 const pendingRequestHeaders = new Map();
+// `${tabId}:${frameId}` -> timeoutId for debounced sniffed_media pushes
+const pushSniffedTimers = new Map();
+let webRequestSnifferActive = false;
+
+function clearPushSniffedTimer(tabId, frameId) {
+  const key = `${tabId}:${frameId}`;
+  const existing = pushSniffedTimers.get(key);
+  if (existing) {
+    clearTimeout(existing);
+    pushSniffedTimers.delete(key);
+  }
+}
+
+function clearPushSniffedTimersForTab(tabId) {
+  const prefix = `${tabId}:`;
+  for (const [key, timerId] of pushSniffedTimers.entries()) {
+    if (key.startsWith(prefix)) {
+      clearTimeout(timerId);
+      pushSniffedTimers.delete(key);
+    }
+  }
+}
+
+function clearAllPushSniffedTimers() {
+  for (const timerId of pushSniffedTimers.values()) {
+    clearTimeout(timerId);
+  }
+  pushSniffedTimers.clear();
+}
+
+function seedTabHostnames() {
+  if (!chrome.tabs || typeof chrome.tabs.query !== "function") return;
+  chrome.tabs.query({}).then((tabs) => {
+    if (!Array.isArray(tabs)) return;
+    for (const tab of tabs) {
+      if (tab && tab.id != null && tab.url) {
+        tabHostnames.set(tab.id, RTSettings.normalizeDomain(tab.url));
+      }
+    }
+  }).catch(() => {});
+}
 
 function prunePendingRequestHeaders() {
   if (pendingRequestHeaders.size <= MAX_PENDING_HEADERS) return;
@@ -357,7 +503,7 @@ function findSniffedHeaders(tabId, frameId, url) {
   return {};
 }
 
-function pushSniffedMedia(tabId, frameId) {
+function flushSniffedMedia(tabId, frameId) {
   if (tabId < 0) return;
   const streams = getFrameStreams(tabId, frameId);
   chrome.tabs.sendMessage(
@@ -368,6 +514,20 @@ function pushSniffedMedia(tabId, frameId) {
     // Content script may not be injected yet (or restricted page); it will
     // pull streams on boot via get_frame_media.
   });
+}
+
+function pushSniffedMedia(tabId, frameId) {
+  if (tabId < 0) return;
+  const key = `${tabId}:${frameId}`;
+  const existing = pushSniffedTimers.get(key);
+  if (existing) {
+    clearTimeout(existing);
+  }
+  const timerId = setTimeout(() => {
+    pushSniffedTimers.delete(key);
+    flushSniffedMedia(tabId, frameId);
+  }, PUSH_SNIFFED_DEBOUNCE_MS);
+  pushSniffedTimers.set(key, timerId);
 }
 
 function upsertSniffedStream(tabId, frameId, record) {
@@ -428,154 +588,176 @@ function removeSniffedStream(tabId, frameId, url) {
   pushSniffedMedia(tabId, frameId);
 }
 
-function initWebRequestSniffer() {
-  if (!chrome.webRequest) return;
-  const filter = { urls: ["<all_urls>"] };
-
-  // 1. onBeforeRequest: reset subframe maps on navigation and pre-capture clear manifests/subtitles
-  chrome.webRequest.onBeforeRequest.addListener((details) => {
-    if (details.tabId < 0) return;
-    if (details.type === "sub_frame" && details.frameId > 0) {
-      const frames = sniffedMediaByTab.get(details.tabId);
-      if (frames) frames.delete(details.frameId);
-      return;
-    }
-    if (isTabExcludedForSniffer(details.tabId, details)) return;
-
-    const urlKind = RTSettings.classifyMediaUrl(details.url, "");
-    if (urlKind === "hls" || urlKind === "dash" || urlKind === "subtitle") {
-      upsertSniffedStream(details.tabId, details.frameId, {
-        url: details.url,
-        kind: urlKind,
-        contentType: "",
-        size: null,
-        httpHeaders: {},
-      });
-    }
-  }, filter);
-
-  // 2. onBeforeSendHeaders: capture Referer / Origin / User-Agent per requestId
-  const onBeforeSendHeadersHandler = (details) => {
-    if (details.tabId < 0) return;
-    if (isTabExcludedForSniffer(details.tabId, details)) return;
-
-    const captured = {};
-    if (Array.isArray(details.requestHeaders)) {
-      for (let i = 0; i < details.requestHeaders.length; i++) {
-        const h = details.requestHeaders[i];
-        if (!h || typeof h.name !== "string" || typeof h.value !== "string") continue;
-        const lower = h.name.toLowerCase();
-        if (lower === "referer") captured.Referer = h.value;
-        else if (lower === "origin") captured.Origin = h.value;
-        else if (lower === "user-agent") captured["User-Agent"] = h.value;
-      }
-    }
-
-    if (Object.keys(captured).length > 0) {
-      pendingRequestHeaders.set(details.requestId, {
-        headers: captured,
-        ts: Date.now(),
-      });
-      prunePendingRequestHeaders();
-
-      // If this URL was already pre-captured in onBeforeRequest, enrich its headers now
-      const streamMap = getFrameStreamMap(details.tabId, details.frameId, false);
-      if (streamMap && streamMap.has(details.url)) {
-        const existing = streamMap.get(details.url);
-        upsertSniffedStream(details.tabId, details.frameId, {
-          ...existing,
-          httpHeaders: captured,
-        });
-      }
-    }
-  };
-
-  try {
-    chrome.webRequest.onBeforeSendHeaders.addListener(
-      onBeforeSendHeadersHandler,
-      filter,
-      ["requestHeaders", "extraHeaders"]
-    );
-  } catch (_err) {
-    chrome.webRequest.onBeforeSendHeaders.addListener(
-      onBeforeSendHeadersHandler,
-      filter,
-      ["requestHeaders"]
-    );
+// 1. onBeforeRequest: reset subframe maps on navigation and pre-capture clear manifests/subtitles
+function onBeforeRequestHandler(details) {
+  if (details.tabId < 0) return;
+  if (details.type === "sub_frame" && details.frameId > 0) {
+    const frames = sniffedMediaByTab.get(details.tabId);
+    if (frames) frames.delete(details.frameId);
+    clearPushSniffedTimer(details.tabId, details.frameId);
+    return;
   }
+  if (isTabExcludedForSniffer(details.tabId, details)) return;
 
-  // 3. onHeadersReceived: classify with Content-Type & Content-Length / Content-Range
-  const onHeadersReceivedHandler = (details) => {
-    const reqMeta = pendingRequestHeaders.get(details.requestId);
-    pendingRequestHeaders.delete(details.requestId);
-
-    if (details.tabId < 0) return;
-    if (isTabExcludedForSniffer(details.tabId, details)) return;
-
-    const statusCode = details.statusCode || 200;
-    if (statusCode >= 400) {
-      removeSniffedStream(details.tabId, details.frameId, details.url);
-      return;
-    }
-
-    const contentType = extractResponseHeader(details.responseHeaders, "content-type");
-    const totalSize = parseResponseTotalSize(details.responseHeaders);
-    const kind = RTSettings.classifyMediaUrl(details.url, contentType);
-
-    if (!kind) {
-      removeSniffedStream(details.tabId, details.frameId, details.url);
-      return;
-    }
-
-    // Ignore tiny video/audio responses (< 30KB) such as beacons or silent placeholders,
-    // while always allowing subtitles, HLS playlists, and DASH manifests.
-    if (
-      (kind === "video" || kind === "audio") &&
-      totalSize != null &&
-      totalSize > 0 &&
-      totalSize < MIN_MEDIA_BYTES
-    ) {
-      removeSniffedStream(details.tabId, details.frameId, details.url);
-      return;
-    }
-
+  const urlKind = RTSettings.classifyMediaUrl(details.url, "");
+  if (urlKind === "hls" || urlKind === "dash" || urlKind === "subtitle") {
     upsertSniffedStream(details.tabId, details.frameId, {
       url: details.url,
-      kind,
-      contentType: contentType ? contentType.split(";")[0].trim().toLowerCase() : "",
-      size: totalSize,
-      httpHeaders: reqMeta ? reqMeta.headers : {},
+      kind: urlKind,
+      contentType: "",
+      size: null,
+      httpHeaders: {},
     });
-  };
-
-  try {
-    chrome.webRequest.onHeadersReceived.addListener(
-      onHeadersReceivedHandler,
-      filter,
-      ["responseHeaders", "extraHeaders"]
-    );
-  } catch (_err) {
-    chrome.webRequest.onHeadersReceived.addListener(
-      onHeadersReceivedHandler,
-      filter,
-      ["responseHeaders"]
-    );
   }
-
-  const cleanupRequest = (details) => {
-    if (details && details.requestId) {
-      pendingRequestHeaders.delete(details.requestId);
-    }
-  };
-  chrome.webRequest.onCompleted.addListener(cleanupRequest, filter);
-  chrome.webRequest.onErrorOccurred.addListener(cleanupRequest, filter);
 }
 
-initWebRequestSniffer();
+// 2. onBeforeSendHeaders: capture Referer / Origin / User-Agent per requestId
+function onBeforeSendHeadersHandler(details) {
+  if (details.tabId < 0) return;
+  if (isTabExcludedForSniffer(details.tabId, details)) return;
+
+  const captured = {};
+  if (Array.isArray(details.requestHeaders)) {
+    for (let i = 0; i < details.requestHeaders.length; i++) {
+      const h = details.requestHeaders[i];
+      if (!h || typeof h.name !== "string" || typeof h.value !== "string") continue;
+      const lower = h.name.toLowerCase();
+      if (lower === "referer") captured.Referer = h.value;
+      else if (lower === "origin") captured.Origin = h.value;
+      else if (lower === "user-agent") captured["User-Agent"] = h.value;
+    }
+  }
+
+  if (Object.keys(captured).length > 0) {
+    pendingRequestHeaders.set(details.requestId, {
+      headers: captured,
+      ts: Date.now(),
+    });
+    prunePendingRequestHeaders();
+
+    // If this URL was already pre-captured in onBeforeRequest, enrich its headers now
+    const streamMap = getFrameStreamMap(details.tabId, details.frameId, false);
+    if (streamMap && streamMap.has(details.url)) {
+      const existing = streamMap.get(details.url);
+      upsertSniffedStream(details.tabId, details.frameId, {
+        ...existing,
+        httpHeaders: captured,
+      });
+    }
+  }
+}
+
+// 3. onHeadersReceived: classify with Content-Type & Content-Length / Content-Range
+function onHeadersReceivedHandler(details) {
+  const reqMeta = pendingRequestHeaders.get(details.requestId);
+  pendingRequestHeaders.delete(details.requestId);
+
+  if (details.tabId < 0) return;
+  if (isTabExcludedForSniffer(details.tabId, details)) return;
+
+  const statusCode = details.statusCode || 200;
+  if (statusCode >= 400) {
+    removeSniffedStream(details.tabId, details.frameId, details.url);
+    return;
+  }
+
+  const contentType = extractResponseHeader(details.responseHeaders, "content-type");
+  const totalSize = parseResponseTotalSize(details.responseHeaders);
+  const kind = RTSettings.classifyMediaUrl(details.url, contentType);
+
+  if (!kind) {
+    removeSniffedStream(details.tabId, details.frameId, details.url);
+    return;
+  }
+
+  // Ignore tiny video/audio responses (< 30KB) such as beacons or silent placeholders,
+  // while always allowing subtitles, HLS playlists, and DASH manifests.
+  if (
+    (kind === "video" || kind === "audio") &&
+    totalSize != null &&
+    totalSize > 0 &&
+    totalSize < MIN_MEDIA_BYTES
+  ) {
+    removeSniffedStream(details.tabId, details.frameId, details.url);
+    return;
+  }
+
+  upsertSniffedStream(details.tabId, details.frameId, {
+    url: details.url,
+    kind,
+    contentType: contentType ? contentType.split(";")[0].trim().toLowerCase() : "",
+    size: totalSize,
+    httpHeaders: reqMeta ? reqMeta.headers : {},
+  });
+}
+
+// 4 & 5. onCompleted / onErrorOccurred: release pending request headers
+function onRequestCleanupHandler(details) {
+  if (details && details.requestId) {
+    pendingRequestHeaders.delete(details.requestId);
+  }
+}
+
+function syncWebRequestSniffer() {
+  if (!chrome.webRequest) return;
+  const shouldEnable = !!currentSettings.overlayEnabled;
+
+  if (shouldEnable && !webRequestSnifferActive) {
+    chrome.webRequest.onBeforeRequest.addListener(onBeforeRequestHandler, WEB_REQUEST_FILTER);
+
+    try {
+      chrome.webRequest.onBeforeSendHeaders.addListener(
+        onBeforeSendHeadersHandler,
+        WEB_REQUEST_FILTER,
+        ["requestHeaders", "extraHeaders"]
+      );
+    } catch (_err) {
+      chrome.webRequest.onBeforeSendHeaders.addListener(
+        onBeforeSendHeadersHandler,
+        WEB_REQUEST_FILTER,
+        ["requestHeaders"]
+      );
+    }
+
+    try {
+      chrome.webRequest.onHeadersReceived.addListener(
+        onHeadersReceivedHandler,
+        WEB_REQUEST_FILTER,
+        ["responseHeaders", "extraHeaders"]
+      );
+    } catch (_err) {
+      chrome.webRequest.onHeadersReceived.addListener(
+        onHeadersReceivedHandler,
+        WEB_REQUEST_FILTER,
+        ["responseHeaders"]
+      );
+    }
+
+    chrome.webRequest.onCompleted.addListener(onRequestCleanupHandler, WEB_REQUEST_FILTER);
+    chrome.webRequest.onErrorOccurred.addListener(onRequestCleanupHandler, WEB_REQUEST_FILTER);
+
+    webRequestSnifferActive = true;
+    seedTabHostnames();
+  } else if (!shouldEnable && webRequestSnifferActive) {
+    chrome.webRequest.onBeforeRequest.removeListener(onBeforeRequestHandler);
+    chrome.webRequest.onBeforeSendHeaders.removeListener(onBeforeSendHeadersHandler);
+    chrome.webRequest.onHeadersReceived.removeListener(onHeadersReceivedHandler);
+    chrome.webRequest.onCompleted.removeListener(onRequestCleanupHandler);
+    chrome.webRequest.onErrorOccurred.removeListener(onRequestCleanupHandler);
+
+    webRequestSnifferActive = false;
+    pendingRequestHeaders.clear();
+    clearAllPushSniffedTimers();
+    sniffedMediaByTab.clear();
+  }
+}
+
+syncWebRequestSniffer();
 
 chrome.tabs.onRemoved.addListener((tabId) => {
   sniffedMediaByTab.delete(tabId);
   tabHostnames.delete(tabId);
+  clearPushSniffedTimersForTab(tabId);
 });
 
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
@@ -585,6 +767,7 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   }
   if (changeInfo.status === "loading") {
     sniffedMediaByTab.delete(tabId);
+    clearPushSniffedTimersForTab(tabId);
   }
 });
 
@@ -661,27 +844,28 @@ function getProbingStatus(cacheKey) {
 
 function setPageCacheField(cacheKey, field, value) {
   if (!cacheKey) return;
-  if (!state.pageCache || typeof state.pageCache !== "object") {
-    state.pageCache = {};
+  if (!pageCache || typeof pageCache !== "object") {
+    pageCache = {};
   }
-  const existing = state.pageCache[cacheKey] || {};
-  state.pageCache[cacheKey] = {
+  const existing = pageCache[cacheKey] || {};
+  pageCache[cacheKey] = {
     ...existing,
     [field]: value,
     updatedAt: Date.now(),
   };
 
-  const keys = Object.keys(state.pageCache);
+  const keys = Object.keys(pageCache);
   if (keys.length > MAX_CACHE_ENTRIES) {
-    keys.sort((a, b) => (state.pageCache[a]?.updatedAt || 0) - (state.pageCache[b]?.updatedAt || 0));
+    keys.sort((a, b) => (pageCache[a]?.updatedAt || 0) - (pageCache[b]?.updatedAt || 0));
     const toDrop = keys.length - MAX_CACHE_ENTRIES;
     for (let i = 0; i < toDrop; i++) {
-      delete state.pageCache[keys[i]];
+      delete pageCache[keys[i]];
     }
   }
+  persistPageCache();
 }
 
-/** In-memory mirror of chrome.storage.session, kept for quick sync reads. */
+/** Lightweight in-memory mirror of retrotubeState in chrome.storage.session. */
 let state = {
   connected: false,
   lastError: null,
@@ -691,8 +875,6 @@ let state = {
   result: null,       // last "finished" payload
   currentJobId: null, // id of the in-flight popup/playlist download job
   activeJobs: {},     // jobId -> { id, url, kind, title, tabId, frameId, mediaId, status, progress, startedAt }
-  log: [],            // rolling console-style log for the popup's terminal view
-  pageCache: {},      // normalizedUrl -> { info?, playlist?: { is_playlist, info?, entries? }, updatedAt }
 
   // Playlist queue state
   playlist: {
@@ -707,6 +889,12 @@ let state = {
     status: "idle",
   },
 };
+
+/** Stored under separate retrotubePageCache key (debounced) to keep hot state writes tiny. */
+let pageCache = {};
+
+/** Rolling console-style log stored under separate retrotubeLog key (debounced 300ms). */
+let logEntries = [];
 
 function getFrameActiveJobs(tabId, frameId) {
   if (!state.activeJobs || tabId == null) return [];
@@ -775,21 +963,26 @@ function sendMediaProbeResult(tabId, frameId, payload) {
 }
 
 function pushLog(line) {
-  const stamped = `[${new Date().toLocaleTimeString()}] ${line}`;
-  state.log.push(stamped);
-  if (state.log.length > 200) state.log.shift();
-  persistState();
+  const safeLine = redactUrlsInText(String(line ?? ""));
+  const stamped = `[${new Date().toLocaleTimeString()}] ${safeLine}`;
+  logEntries.push(stamped);
+  if (logEntries.length > 200) logEntries.shift();
+  persistLog();
 }
 
 const PROGRESS_PERSIST_MS = 1000;
 let lastProgressPersistAt = 0;
 let progressPersistTimer = null;
+let pageCachePersistTimer = null;
+let logPersistTimer = null;
 let stateRestored = false;
-let pendingPersistAfterRestore = false;
+let pendingStatePersist = false;
+let pendingPageCachePersist = false;
+let pendingLogPersist = false;
 
 function persistState() {
   if (!stateRestored) {
-    pendingPersistAfterRestore = true;
+    pendingStatePersist = true;
     return;
   }
   if (progressPersistTimer) {
@@ -797,7 +990,7 @@ function persistState() {
     progressPersistTimer = null;
   }
   lastProgressPersistAt = Date.now();
-  chrome.storage.session.set({ retrotubeState: state }).catch(() => {});
+  chrome.storage.session.set({ [STATE_STORAGE_KEY]: state }).catch(() => {});
 }
 
 function persistProgressState() {
@@ -812,16 +1005,49 @@ function persistProgressState() {
   }
 }
 
+function persistPageCache() {
+  if (!stateRestored) {
+    pendingPageCachePersist = true;
+    return;
+  }
+  if (pageCachePersistTimer) {
+    clearTimeout(pageCachePersistTimer);
+  }
+  pageCachePersistTimer = setTimeout(() => {
+    pageCachePersistTimer = null;
+    chrome.storage.session.set({ [PAGE_CACHE_STORAGE_KEY]: pageCache }).catch(() => {});
+  }, PAGE_CACHE_PERSIST_DEBOUNCE_MS);
+}
+
+function persistLog() {
+  if (!stateRestored) {
+    pendingLogPersist = true;
+    return;
+  }
+  if (logPersistTimer) {
+    clearTimeout(logPersistTimer);
+  }
+  logPersistTimer = setTimeout(() => {
+    logPersistTimer = null;
+    chrome.storage.session.set({ [LOG_STORAGE_KEY]: logEntries }).catch(() => {});
+  }, LOG_PERSIST_DEBOUNCE_MS);
+}
+
 async function restoreState() {
   try {
-    const saved = await chrome.storage.session.get("retrotubeState");
-    if (saved && saved.retrotubeState) {
-      const restored = saved.retrotubeState;
+    const saved = await chrome.storage.session.get([
+      STATE_STORAGE_KEY,
+      PAGE_CACHE_STORAGE_KEY,
+      LOG_STORAGE_KEY,
+    ]);
+    if (saved && saved[STATE_STORAGE_KEY]) {
+      const {
+        pageCache: legacyCache,
+        log: legacyLog,
+        ...restored
+      } = saved[STATE_STORAGE_KEY];
       if (!restored.playlist) {
         restored.playlist = { ...state.playlist };
-      }
-      if (!restored.pageCache || typeof restored.pageCache !== "object") {
-        restored.pageCache = {};
       }
       if (!restored.activeJobs || typeof restored.activeJobs !== "object") {
         restored.activeJobs = {};
@@ -829,19 +1055,37 @@ async function restoreState() {
       state = {
         ...state,
         ...restored,
-        pageCache: { ...restored.pageCache, ...state.pageCache },
         activeJobs: { ...restored.activeJobs, ...state.activeJobs },
-        log: restored.log && restored.log.length ? [...restored.log, ...state.log].slice(-200) : state.log,
       };
-      updateKeepAlive();
+      if (!saved[PAGE_CACHE_STORAGE_KEY] && legacyCache && typeof legacyCache === "object") {
+        pageCache = { ...legacyCache, ...pageCache };
+      }
+      if (!saved[LOG_STORAGE_KEY] && Array.isArray(legacyLog) && legacyLog.length) {
+        logEntries = [...legacyLog, ...logEntries].slice(-200);
+      }
     }
+    if (saved && saved[PAGE_CACHE_STORAGE_KEY] && typeof saved[PAGE_CACHE_STORAGE_KEY] === "object") {
+      pageCache = { ...saved[PAGE_CACHE_STORAGE_KEY], ...pageCache };
+    }
+    if (saved && Array.isArray(saved[LOG_STORAGE_KEY]) && saved[LOG_STORAGE_KEY].length) {
+      logEntries = [...saved[LOG_STORAGE_KEY], ...logEntries].slice(-200);
+    }
+    updateKeepAlive();
   } catch (_err) {
     /* storage.session may not be ready yet on very first install */
   } finally {
     stateRestored = true;
-    if (pendingPersistAfterRestore) {
-      pendingPersistAfterRestore = false;
+    if (pendingStatePersist) {
+      pendingStatePersist = false;
       persistState();
+    }
+    if (pendingPageCachePersist) {
+      pendingPageCachePersist = false;
+      persistPageCache();
+    }
+    if (pendingLogPersist) {
+      pendingLogPersist = false;
+      persistLog();
     }
   }
 }
@@ -879,6 +1123,12 @@ async function advancePlaylistQueue() {
 
   pl.currentIndex = nextIndex;
   const entry = pl.entries[pl.currentIndex];
+  if (!entry || !RTSettings.isValidHttpUrl(entry.url)) {
+    pushLog(`Skipping playlist item [${pl.currentIndex + 1}/${pl.entries.length}]: invalid URL`);
+    persistState();
+    advancePlaylistQueue();
+    return;
+  }
   const jobId = uid();
 
   state.currentJobId = jobId;
@@ -959,6 +1209,7 @@ function ensureNativePort() {
   } catch (err) {
     state.connected = false;
     state.lastError = String(err);
+    persistState();
     pushLog(`ERROR launching native host: ${err}`);
     broadcast("connection", { connected: false, error: String(err) });
     nativePort = null;
@@ -994,6 +1245,7 @@ function ensureNativePort() {
 
     state.connected = false;
     state.lastError = err;
+    persistState();
     pushLog(`Bridge disconnected: ${err}`);
     broadcast("connection", { connected: false, error: err });
     nativePort = null;
@@ -1032,17 +1284,18 @@ async function runNextMediaProbeCandidate(task) {
     ...sanitizeHttpHeaders(task.httpHeaders),
     ...sanitizeHttpHeaders(sniffedHeaders),
   };
-  const cookies = await resolveCookiesForUrl(candidateUrl, mergedHeaders.Referer);
+  // Strictly derive cookie lookup referer from verified sender.url / sender.tab.url
+  const cookies = await resolveCookiesForUrl(candidateUrl, task.trustedReferer);
 
   const nativeReqId = uid();
-  const cacheKey = normalizeCacheUrl(candidateUrl);
+  const cacheKey = RTSettings.normalizeCacheUrl(candidateUrl);
   const timeoutTimer = setTimeout(() => {
     const meta = mediaProbes.get(nativeReqId);
     if (!meta) return;
     mediaProbes.delete(nativeReqId);
     if (meta.index + 1 < meta.candidates.length) {
       pushLog(
-        `Media probe timed out for ${meta.currentUrl}; trying fallback (${meta.index + 2}/${meta.candidates.length})...`
+        `Media probe timed out for ${RTSettings.redactUrlForLog(meta.currentUrl)}; trying fallback (${meta.index + 2}/${meta.candidates.length})...`
       );
       runNextMediaProbeCandidate({
         ...meta,
@@ -1050,7 +1303,7 @@ async function runNextMediaProbeCandidate(task) {
         index: meta.index + 1,
       });
     } else {
-      pushLog(`Media probe timed out: ${meta.currentUrl}`);
+      pushLog(`Media probe timed out: ${RTSettings.redactUrlForLog(meta.currentUrl)}`);
       sendMediaProbeResult(meta.tabId, meta.frameId, {
         id: meta.clientId,
         url: meta.currentUrl,
@@ -1067,7 +1320,7 @@ async function runNextMediaProbeCandidate(task) {
     timeoutTimer,
   });
 
-  pushLog(`Probing media (${task.index + 1}/${task.candidates.length}): ${candidateUrl}`);
+  pushLog(`Probing media (${task.index + 1}/${task.candidates.length}): ${RTSettings.redactUrlForLog(candidateUrl)}`);
   const payload = applySettingsToPayload(
     { action: "probe", id: nativeReqId, url: candidateUrl, reject_playlist: true },
     {
@@ -1110,12 +1363,11 @@ function handleNativeMessage(msg) {
         ok: true,
         info: msg,
       });
-      persistState();
       return;
     }
 
     const probeMeta = clearProbeInFlight(msg.id);
-    const cacheKey = probeMeta ? probeMeta.cacheKey : normalizeCacheUrl(state.currentUrl);
+    const cacheKey = probeMeta ? probeMeta.cacheKey : RTSettings.normalizeCacheUrl(state.currentUrl);
     if (cacheKey) {
       setPageCacheField(cacheKey, "info", msg);
     }
@@ -1223,7 +1475,7 @@ function handleNativeMessage(msg) {
 
       if (meta.index + 1 < meta.candidates.length) {
         pushLog(
-          `Media probe failed for ${meta.currentUrl}; trying fallback (${meta.index + 2}/${meta.candidates.length})...`
+          `Media probe failed for ${RTSettings.redactUrlForLog(meta.currentUrl)}; trying fallback (${meta.index + 2}/${meta.candidates.length})...`
         );
         runNextMediaProbeCandidate({
           ...meta,
@@ -1239,7 +1491,6 @@ function handleNativeMessage(msg) {
           error: msg.message || "Could not probe media.",
         });
       }
-      persistState();
       return;
     }
 
@@ -1283,7 +1534,7 @@ function handleNativeMessage(msg) {
     }
   } else if (type === "playlist_info") {
     const probeMeta = clearProbeInFlight(msg.id);
-    const cacheKey = probeMeta ? probeMeta.cacheKey : normalizeCacheUrl(state.currentUrl);
+    const cacheKey = probeMeta ? probeMeta.cacheKey : RTSettings.normalizeCacheUrl(state.currentUrl);
     const isPlaylist = msg.is_playlist !== false;
     if (cacheKey) {
       if (isPlaylist) {
@@ -1313,15 +1564,18 @@ function handleNativeMessage(msg) {
     broadcast("playlist_info", { ...msg, _cacheKey: cacheKey });
   } else if (type === "log") {
     pushLog(msg.message);
+    return;
   } else {
     pushLog(`Unrecognized message from bridge: ${JSON.stringify(msg)}`);
+    return;
   }
   persistState();
 }
 
 async function startProbeForUrl(url, reqId, kind, force = false) {
   await settingsReady;
-  const cacheKey = normalizeCacheUrl(url);
+  if (!RTSettings.isValidHttpUrl(url)) return false;
+  const cacheKey = RTSettings.normalizeCacheUrl(url);
   if (!cacheKey) return false;
   const existingInFlight = inFlightByKey.get(cacheKey);
   if (!force && existingInFlight && existingInFlight[kind]) {
@@ -1329,12 +1583,16 @@ async function startProbeForUrl(url, reqId, kind, force = false) {
   }
   const action = kind === "playlist" ? "probe_playlist" : "probe";
   markProbeInFlight(reqId, cacheKey, url, kind);
-  pushLog(kind === "playlist" ? `Probing playlist: ${url}` : `Probing: ${url}`);
+  pushLog(
+    kind === "playlist"
+      ? `Probing playlist: ${RTSettings.redactUrlForLog(url)}`
+      : `Probing: ${RTSettings.redactUrlForLog(url)}`
+  );
 
   const cookies = kind === "info" ? await resolveCookiesForUrl(url) : undefined;
   const payload = kind === "info"
     ? applySettingsToPayload({ action, id: reqId, url }, { cookies })
-    : { action, id: reqId, url };
+    : { action, id: reqId, url, allow_lan: !!currentSettings.allowLanUrls };
 
   const ok = sendToNative(payload);
   if (!ok) {
@@ -1348,15 +1606,32 @@ async function startProbeForUrl(url, reqId, kind, force = false) {
 /* ------------------------------------------------------------------ */
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
-  if (!msg || !msg.cmd) return;
+  if (!sender || sender.id !== chrome.runtime.id) return false;
+  if (!msg || typeof msg.cmd !== "string") return false;
+
+  if (EXTENSION_ONLY_CMDS.has(msg.cmd)) {
+    if (sender.tab) {
+      sendResponse({ ok: false, error: "Unauthorized sender." });
+      return false;
+    }
+  } else if (CONTENT_SCRIPT_CMDS.has(msg.cmd)) {
+    if (!sender.tab || sender.tab.id == null) {
+      sendResponse({ ok: false, error: "Unauthorized sender." });
+      return false;
+    }
+  } else {
+    return false;
+  }
 
   switch (msg.cmd) {
     case "get_state": {
       Promise.all([stateReady, settingsReady]).then(() => {
-        const cacheKey = msg.url ? normalizeCacheUrl(msg.url) : "";
-        const cachedPage = cacheKey && state.pageCache ? (state.pageCache[cacheKey] || null) : null;
+        const cacheKey = typeof msg.url === "string" && msg.url ? RTSettings.normalizeCacheUrl(msg.url) : "";
+        const cachedPage = cacheKey && pageCache ? (pageCache[cacheKey] || null) : null;
         sendResponse({
           ...state,
+          log: logEntries,
+          pageCache,
           activeJobs: state.activeJobs || {},
           settings: currentSettings,
           cacheKey,
@@ -1368,9 +1643,14 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     }
 
     case "probe": {
+      if (!RTSettings.isValidHttpUrl(msg.url)) {
+        sendResponse({ ok: false, error: "Invalid URL." });
+        return false;
+      }
       Promise.all([stateReady, settingsReady]).then(async () => {
         state.currentUrl = msg.url;
         state.result = null;
+        persistState();
         const ok = await startProbeForUrl(msg.url, msg.id || uid(), "info", !!msg.force);
         sendResponse({ ok });
       });
@@ -1378,14 +1658,19 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     }
 
     case "refresh_page": {
+      if (!RTSettings.isValidHttpUrl(msg.url)) {
+        sendResponse({ ok: false, error: "Invalid URL." });
+        return false;
+      }
       Promise.all([stateReady, settingsReady]).then(async () => {
         if (state.currentJobId || state.playlist.status === "running") {
           sendResponse({ ok: false, reason: "download_active" });
           return;
         }
-        const cacheKey = normalizeCacheUrl(msg.url);
-        if (cacheKey && state.pageCache) {
-          delete state.pageCache[cacheKey];
+        const cacheKey = RTSettings.normalizeCacheUrl(msg.url);
+        if (cacheKey && pageCache && Object.prototype.hasOwnProperty.call(pageCache, cacheKey)) {
+          delete pageCache[cacheKey];
+          persistPageCache();
         }
         const prevInFlight = inFlightByKey.get(cacheKey);
         if (prevInFlight) {
@@ -1409,6 +1694,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     }
 
     case "download_video": {
+      if (!RTSettings.isValidHttpUrl(msg.url)) {
+        sendResponse({ ok: false, error: "Invalid URL." });
+        return false;
+      }
       Promise.all([stateReady, settingsReady]).then(async () => {
         const jobId = msg.id || uid();
         const videoFormat = msg.videoFormat || currentSettings.defaultVideoFormat || "mp4";
@@ -1436,7 +1725,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           { cookies }
         );
 
-        pushLog(`Requesting video download @ ${payload.height_label} (${videoFormat.toUpperCase()}): ${msg.url}`);
+        pushLog(`Requesting video download @ ${payload.height_label} (${videoFormat.toUpperCase()}): ${RTSettings.redactUrlForLog(msg.url)}`);
         const ok = sendToNative(payload);
         if (!ok) {
           removeActiveJob(jobId);
@@ -1450,6 +1739,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     }
 
     case "download_audio": {
+      if (!RTSettings.isValidHttpUrl(msg.url)) {
+        sendResponse({ ok: false, error: "Invalid URL." });
+        return false;
+      }
       Promise.all([stateReady, settingsReady]).then(async () => {
         const jobId = msg.id || uid();
         const format = msg.format || currentSettings.defaultAudioFormat || "mp3";
@@ -1477,7 +1770,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           { cookies }
         );
 
-        pushLog(`Requesting audio download (${format}, ${quality}): ${msg.url}`);
+        pushLog(`Requesting audio download (${format}, ${quality}): ${RTSettings.redactUrlForLog(msg.url)}`);
         const ok = sendToNative(payload);
         if (!ok) {
           removeActiveJob(jobId);
@@ -1491,6 +1784,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     }
 
     case "download_subtitle": {
+      if (!RTSettings.isValidHttpUrl(msg.url)) {
+        sendResponse({ ok: false, error: "Invalid URL." });
+        return false;
+      }
       Promise.all([stateReady, settingsReady]).then(async () => {
         const jobId = msg.id || uid();
         const subFormat = msg.subFormat || currentSettings.defaultSubFormat || "srt";
@@ -1518,7 +1815,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           { cookies }
         );
 
-        pushLog(`Requesting subtitles (${msg.lang}, ${subFormat}${msg.auto ? ", auto-generated" : ""}): ${msg.url}`);
+        pushLog(`Requesting subtitles (${msg.lang}, ${subFormat}${msg.auto ? ", auto-generated" : ""}): ${RTSettings.redactUrlForLog(msg.url)}`);
         const ok = sendToNative(payload);
         if (!ok) {
           removeActiveJob(jobId);
@@ -1532,8 +1829,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     }
 
     case "probe_playlist": {
+      if (!RTSettings.isValidHttpUrl(msg.url)) {
+        sendResponse({ ok: false, error: "Invalid URL." });
+        return false;
+      }
       Promise.all([stateReady, settingsReady]).then(async () => {
         state.currentUrl = msg.url;
+        persistState();
         const ok = await startProbeForUrl(msg.url, msg.id || uid(), "playlist", !!msg.force);
         sendResponse({ ok });
       });
@@ -1541,9 +1843,15 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     }
 
     case "start_playlist": {
+      if (msg.url != null && !RTSettings.isValidHttpUrl(msg.url)) {
+        sendResponse({ ok: false, error: "Invalid URL." });
+        return false;
+      }
       Promise.all([stateReady, settingsReady]).then(() => {
-        const cacheKey = msg.url ? normalizeCacheUrl(msg.url) : normalizeCacheUrl(state.currentUrl);
-        const cachedPl = cacheKey && state.pageCache && state.pageCache[cacheKey]?.playlist;
+        const cacheKey = msg.url
+          ? RTSettings.normalizeCacheUrl(msg.url)
+          : RTSettings.normalizeCacheUrl(state.currentUrl);
+        const cachedPl = cacheKey && pageCache && pageCache[cacheKey]?.playlist;
         if (cachedPl && cachedPl.is_playlist && Array.isArray(cachedPl.entries) && cachedPl.entries.length > 0) {
           state.playlist.url = msg.url || state.currentUrl;
           state.playlist.info = cachedPl.info || null;
@@ -1584,9 +1892,14 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     }
 
     case "cancel_job": {
-      const targetJobId = msg.jobId;
-      if (targetJobId && state.activeJobs && state.activeJobs[targetJobId]) {
+      const targetJobId = typeof msg.jobId === "string" ? msg.jobId : "";
+      if (!targetJobId) {
+        sendResponse({ ok: false });
+        return false;
+      }
+      if (state.activeJobs && state.activeJobs[targetJobId]) {
         state.activeJobs[targetJobId].status = "stopping";
+        persistState();
       }
       pushLog(`Stopping job ${targetJobId}...`);
       const ok = sendToNative({ action: "cancel_job", id: uid(), job_id: targetJobId });
@@ -1608,13 +1921,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
     case "get_frame_media": {
       Promise.all([stateReady, settingsReady]).then(() => {
-        const tabId = sender.tab ? sender.tab.id : null;
-        const frameId = sender.frameId != null ? sender.frameId : 0;
-        if (tabId != null && sender.tab && sender.tab.url) {
+        const tabId = sender.tab.id;
+        const frameId = sender.frameId ?? 0;
+        if (sender.tab.url) {
           tabHostnames.set(tabId, RTSettings.normalizeDomain(sender.tab.url));
         }
-        const streams = tabId != null ? getFrameStreams(tabId, frameId) : [];
-        const activeJobs = tabId != null ? getFrameActiveJobs(tabId, frameId) : [];
+        const streams = getFrameStreams(tabId, frameId);
+        const activeJobs = getFrameActiveJobs(tabId, frameId);
         sendResponse({
           ok: true,
           streams,
@@ -1627,9 +1940,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
     case "probe_media": {
       Promise.all([stateReady, settingsReady]).then(async () => {
-        const tabId = sender.tab ? sender.tab.id : null;
-        const frameId = sender.frameId != null ? sender.frameId : 0;
+        const tabId = sender.tab.id;
+        const frameId = sender.frameId ?? 0;
         const clientId = msg.id || uid();
+        const trustedReferer = getTrustedSenderUrl(sender);
+        const safeClientHeaders = sanitizeContentScriptHeaders(msg.httpHeaders, sender);
 
         const candidates = [];
         const seen = new Set();
@@ -1640,7 +1955,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         for (const item of rawList) {
           if (typeof item === "string") {
             const trimmed = item.trim();
-            if (/^https?:\/\//i.test(trimmed) && !seen.has(trimmed)) {
+            if (RTSettings.isValidHttpUrl(trimmed) && !seen.has(trimmed)) {
               seen.add(trimmed);
               candidates.push(trimmed);
             }
@@ -1650,7 +1965,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         if (candidates.length === 0) {
           sendMediaProbeResult(tabId, frameId, {
             id: clientId,
-            url: msg.url || "",
+            url: typeof msg.url === "string" ? msg.url : "",
             ok: false,
             error: "No valid http(s) media URL to probe.",
           });
@@ -1660,8 +1975,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
         // Return cached probe result for primary candidate unless force === true
         if (!msg.force) {
-          const primaryKey = normalizeCacheUrl(candidates[0]);
-          const cachedInfo = primaryKey && state.pageCache && state.pageCache[primaryKey]?.info;
+          const primaryKey = RTSettings.normalizeCacheUrl(candidates[0]);
+          const cachedInfo = primaryKey && pageCache && pageCache[primaryKey]?.info;
           if (cachedInfo) {
             sendMediaProbeResult(tabId, frameId, {
               id: clientId,
@@ -1680,7 +1995,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           frameId,
           candidates,
           index: 0,
-          httpHeaders: msg.httpHeaders || null,
+          httpHeaders: safeClientHeaders,
+          trustedReferer,
           titleHint: msg.titleHint || "",
         });
         sendResponse({ ok });
@@ -1689,23 +2005,25 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     }
 
     case "start_media_download": {
+      const jobId = msg.id || uid();
+      if (!RTSettings.isValidHttpUrl(msg.url)) {
+        sendResponse({ ok: false, jobId, error: "Invalid download URL." });
+        return false;
+      }
       Promise.all([stateReady, settingsReady]).then(async () => {
-        const tabId = sender.tab ? sender.tab.id : null;
-        const frameId = sender.frameId != null ? sender.frameId : 0;
-        const jobId = msg.id || uid();
+        const tabId = sender.tab.id;
+        const frameId = sender.frameId ?? 0;
         const downloadKind = msg.downloadKind || "video";
-
-        if (!msg.url || typeof msg.url !== "string") {
-          sendResponse({ ok: false, jobId, error: "Missing download URL." });
-          return;
-        }
+        const trustedReferer = getTrustedSenderUrl(sender);
+        const safeClientHeaders = sanitizeContentScriptHeaders(msg.httpHeaders, sender);
 
         const sniffedHeaders = findSniffedHeaders(tabId, frameId, msg.url);
         const mergedHeaders = {
-          ...sanitizeHttpHeaders(msg.httpHeaders),
+          ...safeClientHeaders,
           ...sanitizeHttpHeaders(sniffedHeaders),
         };
-        const cookies = await resolveCookiesForUrl(msg.url, mergedHeaders.Referer);
+        // Strictly derive cookie lookup referer from verified sender.url / sender.tab.url
+        const cookies = await resolveCookiesForUrl(msg.url, trustedReferer);
 
         let rawPayload;
         if (downloadKind === "audio") {
@@ -1762,7 +2080,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           mediaId: msg.mediaId || null,
         });
 
-        pushLog(`On-page ${downloadKind} download (${jobId.slice(0, 8)}): ${msg.url}`);
+        pushLog(`On-page ${downloadKind} download (${jobId.slice(0, 8)}): ${RTSettings.redactUrlForLog(msg.url)}`);
         const ok = sendToNative(payload);
         if (!ok) {
           removeActiveJob(jobId);
@@ -1776,36 +2094,45 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     }
 
     case "cancel_media_job": {
-      const targetJobId = msg.jobId;
+      const targetJobId = typeof msg.jobId === "string" ? msg.jobId : "";
       if (!targetJobId) {
         sendResponse({ ok: false });
-        return true;
+        return false;
       }
-      if (state.activeJobs && state.activeJobs[targetJobId]) {
-        state.activeJobs[targetJobId].status = "stopping";
+      stateReady.then(() => {
+        const job = state.activeJobs && state.activeJobs[targetJobId];
+        const senderTabId = sender.tab.id;
+        const senderFrameId = sender.frameId ?? 0;
+        if (!job || job.tabId !== senderTabId || (job.frameId ?? 0) !== senderFrameId) {
+          sendResponse({ ok: false, error: "Unauthorized or unknown job." });
+          return;
+        }
+        job.status = "stopping";
         persistState();
-      }
-      pushLog(`Stopping on-page job ${targetJobId}...`);
-      const ok = sendToNative({ action: "cancel_job", id: uid(), job_id: targetJobId });
-      sendResponse({ ok });
+        pushLog(`Stopping on-page job ${targetJobId}...`);
+        const ok = sendToNative({ action: "cancel_job", id: uid(), job_id: targetJobId });
+        sendResponse({ ok });
+      });
       return true;
     }
 
     case "exclude_domain": {
       settingsReady.then(async () => {
-        const host = RTSettings.normalizeDomain(
-          msg.hostname || (sender.tab && sender.tab.url) || ""
-        );
-        if (host && !currentSettings.excludedDomains.includes(host)) {
+        // Strictly derive hostname from sender.tab.url (never trust msg.hostname)
+        const host = RTSettings.normalizeDomain(sender.tab.url || "");
+        if (!host) {
+          sendResponse({ ok: false, error: "Invalid tab URL." });
+          return;
+        }
+        if (!currentSettings.excludedDomains.includes(host)) {
           const updated = RTSettings.normalizeSettings({
             ...currentSettings,
             excludedDomains: [...currentSettings.excludedDomains, host],
           });
           currentSettings = updated;
           await chrome.storage.local.set({ [SETTINGS_STORAGE_KEY]: updated });
-          if (sender.tab && sender.tab.id != null) {
-            sniffedMediaByTab.delete(sender.tab.id);
-          }
+          sniffedMediaByTab.delete(sender.tab.id);
+          clearPushSniffedTimersForTab(sender.tab.id);
           pushLog(`Excluded domain from on-page overlay: ${host}`);
         }
         sendResponse({ ok: true, settings: currentSettings });
@@ -1827,7 +2154,3 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       return false;
   }
 });
-
-// Warm up the native bridge when the browser starts or extension installs/updates.
-chrome.runtime.onInstalled.addListener(() => ensureNativePort());
-chrome.runtime.onStartup.addListener(() => ensureNativePort());

@@ -33,6 +33,7 @@ import argparse
 import json
 import os
 import platform
+import re
 import shlex
 import stat
 import subprocess
@@ -44,6 +45,8 @@ HERE = Path(__file__).resolve().parent
 HOST_SCRIPT = HERE / "retrotube_host.py"
 UNIX_WRAPPER = HERE / "retrotube_host.sh"
 MIN_PYTHON = (3, 9)
+EXTENSION_ID_RE = re.compile(r"^[a-p]{32}$")
+WINDOWS_BAT_FORBIDDEN_CHARS = set('\r\n"&|<>^%!')
 
 # (vendor subpath fragments used on macOS/Linux, and registry subkeys on Windows)
 BROWSER_TARGETS = [
@@ -57,22 +60,80 @@ BROWSER_TARGETS = [
 ]
 
 
+def validate_extension_id(extension_id: str) -> str:
+    """Validate that extension_id matches Chromium's 32-char a-p ID format."""
+    if not isinstance(extension_id, str):
+        raise ValueError("Extension ID must be a string.")
+    cleaned = extension_id.strip()
+    if not EXTENSION_ID_RE.fullmatch(cleaned):
+        raise ValueError(
+            f"Invalid extension ID '{extension_id}'. Expected 32 lowercase letters (a-p) "
+            "as shown on chrome://extensions."
+        )
+    return cleaned
+
+
+def _validate_windows_bat_path(path_str: str, label: str) -> str:
+    """Ensure a file path is safe to interpolate into a Windows .bat wrapper
+    and points to an existing regular file."""
+    if not isinstance(path_str, str) or not path_str.strip():
+        raise ValueError(f"{label} path must be a non-empty string.")
+    if any(ch in WINDOWS_BAT_FORBIDDEN_CHARS for ch in path_str):
+        raise ValueError(
+            f"{label} path contains unsafe batch metacharacters: {path_str!r}"
+        )
+    p = Path(os.path.abspath(os.path.expanduser(path_str)))
+    resolved_str = str(p)
+    if any(ch in WINDOWS_BAT_FORBIDDEN_CHARS for ch in resolved_str):
+        raise ValueError(
+            f"{label} path contains unsafe batch metacharacters: {resolved_str!r}"
+        )
+    if not p.exists() or not p.is_file():
+        raise ValueError(f"{label} not found or is not a file: {p}")
+    return resolved_str
+
+
+def resolve_windows_interpreter(python_arg: str) -> str:
+    """Resolve and validate the Python interpreter path on Windows.
+    Accepts an interpreter executable or a virtualenv directory."""
+    if not isinstance(python_arg, str) or not python_arg.strip():
+        raise ValueError("Python interpreter path must be a non-empty string.")
+    if any(ch in WINDOWS_BAT_FORBIDDEN_CHARS for ch in python_arg):
+        raise ValueError(
+            f"Python interpreter path contains unsafe batch metacharacters: {python_arg!r}"
+        )
+    p = Path(os.path.abspath(os.path.expanduser(python_arg)))
+    if p.is_dir():
+        for candidate in ("Scripts/python.exe", "python.exe"):
+            if (p / candidate).exists():
+                p = p / candidate
+                break
+        else:
+            raise ValueError(
+                f"{p} is a directory but has no Scripts/python.exe (is it a virtualenv?)"
+            )
+    return _validate_windows_bat_path(str(p), "Python interpreter")
+
+
 def build_manifest(path_to_executable: str, extension_id: str) -> dict:
+    valid_id = validate_extension_id(extension_id)
     return {
         "name": HOST_NAME,
         "description": "RetroTube Downloader bridge to yt-dlp/ffmpeg",
         "path": path_to_executable,
         "type": "stdio",
-        "allowed_origins": [f"chrome-extension://{extension_id}/"],
+        "allowed_origins": [f"chrome-extension://{valid_id}/"],
     }
 
 
 def make_windows_wrapper(python_exe: str) -> Path:
     """Chrome on Windows needs an .exe/.bat, not a bare .py file."""
+    safe_python = _validate_windows_bat_path(python_exe, "Python interpreter")
+    safe_script = _validate_windows_bat_path(str(HOST_SCRIPT), "Host script")
     wrapper = HERE / "retrotube_host.bat"
     wrapper.write_text(
         "@echo off\r\n"
-        f'"{python_exe}" "{HOST_SCRIPT}" %*\r\n',
+        f'"{safe_python}" "{safe_script}" %*\r\n',
         encoding="utf-8",
     )
     return wrapper
@@ -149,7 +210,7 @@ def make_unix_wrapper(python_exe: str) -> Path:
     )
     with open(UNIX_WRAPPER, "w", encoding="utf-8", newline="\n") as f:
         f.write(content)
-    os.chmod(UNIX_WRAPPER, 0o755)
+    os.chmod(UNIX_WRAPPER, 0o700)
     return UNIX_WRAPPER
 
 
@@ -260,32 +321,44 @@ def main():
     if not args.extension_id:
         parser.error("extension_id is required unless --uninstall is passed")
 
+    try:
+        args.extension_id = validate_extension_id(args.extension_id)
+    except ValueError as e:
+        print(f"ERROR: {e}")
+        sys.exit(1)
+
     if not HOST_SCRIPT.exists():
         print(f"ERROR: could not find {HOST_SCRIPT}")
         sys.exit(1)
 
     system = platform.system()
 
-    if system != "Windows":
-        try:
-            args.python = resolve_unix_interpreter(args.python)
-        except ValueError as e:
-            print(f"ERROR: {e}")
-            sys.exit(1)
-
-        info = check_interpreter(args.python)
-        if info is None:
-            print(f"ERROR: could not run {args.python}")
-            sys.exit(1)
-        py_ver, ytdlp_ver = info
-        if tuple(int(x) for x in py_ver.split(".")[:2]) < MIN_PYTHON:
-            print(f"WARNING: Python {py_ver} is older than the supported {MIN_PYTHON[0]}.{MIN_PYTHON[1]}+")
-        if ytdlp_ver is None:
-            print(f"WARNING: yt-dlp is NOT installed for {args.python}.")
-            print(f"         Install it with: {shlex.quote(args.python)} -m pip install -r {shlex.quote(str(HERE / 'requirements.txt'))}")
-            print()
+    try:
+        if system == "Windows":
+            args.python = resolve_windows_interpreter(args.python)
+            _validate_windows_bat_path(str(HOST_SCRIPT), "Host script")
         else:
-            print(f"Interpreter OK: Python {py_ver}, yt-dlp {ytdlp_ver}")
+            args.python = resolve_unix_interpreter(args.python)
+    except ValueError as e:
+        print(f"ERROR: {e}")
+        sys.exit(1)
+
+    info = check_interpreter(args.python)
+    if info is None:
+        print(f"ERROR: could not run {args.python}")
+        sys.exit(1)
+    py_ver, ytdlp_ver = info
+    if tuple(int(x) for x in py_ver.split(".")[:2]) < MIN_PYTHON:
+        print(f"WARNING: Python {py_ver} is older than the supported {MIN_PYTHON[0]}.{MIN_PYTHON[1]}+")
+    if ytdlp_ver is None:
+        print(f"WARNING: yt-dlp is NOT installed for {args.python}.")
+        if system == "Windows":
+            print(f'         Install it with: "{args.python}" -m pip install -r "{HERE / "requirements.txt"}"')
+        else:
+            print(f"         Install it with: {shlex.quote(args.python)} -m pip install -r {shlex.quote(str(HERE / 'requirements.txt'))}")
+        print()
+    else:
+        print(f"Interpreter OK: Python {py_ver}, yt-dlp {ytdlp_ver}")
 
     print(f"Detected OS: {system}")
     print(f"Using python interpreter: {args.python}")

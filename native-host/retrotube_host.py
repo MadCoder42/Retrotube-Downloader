@@ -45,10 +45,12 @@ carried, and "type" is one of:
 =======================================================================
 """
 
+import ipaddress
 import json
 import os
 import re
 import shutil
+import socket
 import struct
 import subprocess
 import sys
@@ -56,8 +58,10 @@ import tempfile
 import threading
 import time
 import traceback
+import urllib.error
 import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 try:
@@ -85,12 +89,41 @@ DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
 OUTTMPL = str(DOWNLOAD_DIR / "%(title).150B.%(ext)s")
 
 
-def _parse_concurrent_fragments():
-    raw = os.environ.get("RETROTUBE_CONCURRENT_FRAGMENTS", "8")
+def _parse_int_env(name, default, lo=1, hi=32):
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
     try:
-        return max(1, min(32, int(raw)))
+        return max(lo, min(hi, int(raw)))
     except (TypeError, ValueError):
-        return 8
+        return default
+
+
+def _parse_concurrent_fragments():
+    return _parse_int_env("RETROTUBE_CONCURRENT_FRAGMENTS", 8, 1, 32)
+
+
+# Maximum Native Messaging JSON frame payload size (4 MB).
+MAX_MESSAGE_BYTES = 4 * 1024 * 1024
+
+# Maximum direct subtitle download size (15 MB) and redirect/ffmpeg caps.
+MAX_DIRECT_SUB_BYTES = 15 * 1024 * 1024
+MAX_DIRECT_SUB_REDIRECTS = 5
+FFMPEG_SUB_TIMEOUT_SEC = 60
+
+# Concurrency limits to avoid unbounded thread spawning / resource exhaustion.
+MAX_CONCURRENT_PROBES = _parse_int_env("RETROTUBE_MAX_PROBES", 3, 1, 16)
+MAX_CONCURRENT_DOWNLOADS = _parse_int_env("RETROTUBE_MAX_DOWNLOADS", 3, 1, 16)
+MAX_QUEUED_DOWNLOADS = max(MAX_CONCURRENT_DOWNLOADS * 4, 12)
+
+PROBE_EXECUTOR = ThreadPoolExecutor(
+    max_workers=MAX_CONCURRENT_PROBES,
+    thread_name_prefix="retrotube-probe",
+)
+DOWNLOAD_SEMAPHORE = threading.Semaphore(MAX_CONCURRENT_DOWNLOADS)
+_FINALIZE_FILE_LOCK = threading.Lock()
+_ACL_RESTRICTED_DIRS = set()
+_ACL_LOCK = threading.Lock()
 
 
 # Parallel fragment downloads for HLS (.m3u8) and DASH (.mpd) streams.
@@ -128,7 +161,11 @@ THUMBNAIL_EXTS = (".jpg", ".jpeg", ".png", ".webp")
 OPUS_MAX_KBPS = 256
 
 VALID_VIDEO_FORMATS = ("mp4", "mkv", "webm")
+VALID_AUDIO_FORMATS = ("mp3", "m4a", "opus", "wav")
+VALID_AUDIO_QUALITIES = ("best", "320", "256", "192", "128", "96", "64")
 VALID_SUB_FORMATS = ("srt", "vtt", "ass")
+_FFMPEG_SUB_INPUT_FORMATS = {"vtt": "webvtt", "srt": "srt", "ass": "ass"}
+_SENSITIVE_REDIRECT_HEADERS = {"cookie", "authorization", "referer"}
 
 GENERIC_TITLES = {
     "index", "master", "playlist", "video", "stream", "media", "audio",
@@ -167,13 +204,44 @@ LANG_NAMES = {
 STDOUT_LOCK = threading.Lock()
 
 
+def _read_exact(stream, length):
+    """Read exactly `length` bytes from `stream`, handling partial reads.
+    Returns b'' on immediate EOF (0 bytes read); raises EOFError if the
+    stream closes mid-frame."""
+    if length == 0:
+        return b""
+    chunks = []
+    remaining = length
+    while remaining > 0:
+        chunk = stream.read(remaining)
+        if not chunk:
+            if not chunks:
+                return b""
+            got = length - remaining
+            raise EOFError(f"Unexpected EOF while reading {length} bytes (got {got}).")
+        chunks.append(chunk)
+        remaining -= len(chunk)
+    return b"".join(chunks)
+
+
 def read_message():
-    raw_length = sys.stdin.buffer.read(4)
+    raw_length = _read_exact(sys.stdin.buffer, 4)
     if len(raw_length) == 0:
         sys.exit(0)  # browser closed the pipe -> exit quietly
     length = struct.unpack("<I", raw_length)[0]
-    data = sys.stdin.buffer.read(length)
-    return json.loads(data.decode("utf-8"))
+    if length == 0:
+        raise ValueError("Empty Native Messaging frame.")
+    if length > MAX_MESSAGE_BYTES:
+        raise ValueError(
+            f"Native Messaging frame size ({length} bytes) exceeds maximum ({MAX_MESSAGE_BYTES} bytes)."
+        )
+    data = _read_exact(sys.stdin.buffer, length)
+    if len(data) != length:
+        raise EOFError(f"Truncated Native Messaging frame: expected {length} bytes, got {len(data)}.")
+    msg = json.loads(data.decode("utf-8"))
+    if not isinstance(msg, dict):
+        raise ValueError("Native Messaging payload must be a JSON object.")
+    return msg
 
 
 def send_message(message: dict):
@@ -223,41 +291,55 @@ def get_job(req_id):
 def cleanup_job_files(job):
     """Best-effort removal of any partially-downloaded file(s) left
     behind by a cancelled job, including yt-dlp's .part/.ytdl sidecars
-    and concurrent HLS/DASH -Frag* temporary files."""
-    for path in list(job.get("tmp_files", ())):
+    and concurrent HLS/DASH -Frag* temporary files. Scans each unique
+    parent directory at most once via os.scandir."""
+    tmp_files = list(job.get("tmp_files", ()))
+    if not tmp_files:
+        return
+
+    candidates = set()
+    prefixes_by_dir = {}
+
+    for path in tmp_files:
+        if not path:
+            continue
         # Cover art is written next to the media file *before* the
         # transfer starts (same name, image extension), so a cancel
         # mid-download would otherwise leave an orphaned .jpg/.webp.
         base_no_part = path[:-5] if path.endswith(".part") else path
         stem = os.path.splitext(base_no_part)[0]
-        sidecars = [stem + ext for ext in THUMBNAIL_EXTS]
-        candidates = [
-            path,
-            f"{path}.part",
-            f"{path}.ytdl",
-            f"{base_no_part}.ytdl",
-            *sidecars,
-        ]
-        # Clean up any leftover fragment files (e.g. "<file>.part-Frag12")
-        # created by FragmentFD / concurrent_fragment_downloads.
+        candidates.add(path)
+        candidates.add(f"{path}.part")
+        candidates.add(f"{path}.ytdl")
+        candidates.add(f"{base_no_part}.ytdl")
+        for ext in THUMBNAIL_EXTS:
+            candidates.add(stem + ext)
+
+        parent_dir = os.path.dirname(path) or "."
+        name = os.path.basename(path)
+        base_name = os.path.basename(base_no_part)
+        dir_prefixes = prefixes_by_dir.setdefault(parent_dir, set())
+        dir_prefixes.add(f"{name}-Frag")
+        dir_prefixes.add(f"{base_name}.part-Frag")
+
+    # Clean up any leftover fragment files (e.g. "<file>.part-Frag12")
+    # created by FragmentFD / concurrent_fragment_downloads.
+    for parent_dir, prefix_set in prefixes_by_dir.items():
+        prefixes = tuple(prefix_set)
         try:
-            parent = Path(path).parent
-            frag_prefixes = (
-                f"{Path(path).name}-Frag",
-                f"{Path(base_no_part).name}.part-Frag",
-            )
-            if parent.is_dir():
-                for entry in parent.iterdir():
-                    if entry.name.startswith(frag_prefixes):
-                        candidates.append(str(entry))
+            with os.scandir(parent_dir) as it:
+                for entry in it:
+                    if entry.name.startswith(prefixes):
+                        candidates.add(entry.path)
         except OSError:
             pass
-        for candidate in candidates:
-            try:
-                if candidate and os.path.exists(candidate):
-                    os.remove(candidate)
-            except OSError:
-                pass
+
+    for candidate in candidates:
+        try:
+            if candidate and os.path.exists(candidate):
+                os.remove(candidate)
+        except OSError:
+            pass
 
 
 # --------------------------------------------------------------------
@@ -281,18 +363,304 @@ def lang_display_name(code):
     return LANG_NAMES.get(base, code)
 
 
+_WINDOWS_SENSITIVE_TOP_DIRS = {
+    "windows",
+    "system32",
+    "program files",
+    "program files (x86)",
+    "programdata",
+}
+_POSIX_SENSITIVE_ROOTS = (
+    "/etc",
+    "/bin",
+    "/sbin",
+    "/usr",
+    "/boot",
+    "/sys",
+    "/proc",
+    "/dev",
+)
+
+
+def _is_sensitive_dir(raw_path, resolved_path=None):
+    """Return True if raw_path or resolved_path points to a sensitive
+    system or credential directory that should never be used for downloads."""
+    if os.name == "nt":
+        paths_to_check = []
+        if raw_path:
+            try:
+                paths_to_check.append(Path(raw_path).expanduser())
+            except Exception:
+                pass
+        if resolved_path is not None:
+            paths_to_check.append(Path(resolved_path))
+
+        home = Path.home().resolve()
+        sensitive_home_dirs = (
+            (home / ".ssh").resolve(),
+            (home / ".gnupg").resolve(),
+        )
+        env_sensitive = []
+        for env_key in ("SystemRoot", "WINDIR", "ProgramFiles", "ProgramFiles(x86)", "ProgramData"):
+            val = os.environ.get(env_key)
+            if val:
+                try:
+                    env_sensitive.append(Path(val).resolve())
+                except Exception:
+                    pass
+
+        for p in paths_to_check:
+            try:
+                rp = p.resolve()
+            except Exception:
+                rp = p
+            parts = rp.parts
+            # Block drive roots like C:\ or UNC roots.
+            if len(parts) <= 1:
+                return True
+            if len(parts) >= 2 and parts[1].lower() in _WINDOWS_SENSITIVE_TOP_DIRS:
+                return True
+            rp_lower = os.path.normcase(str(rp))
+            for sens in (*env_sensitive, *sensitive_home_dirs):
+                sens_lower = os.path.normcase(str(sens))
+                if rp_lower == sens_lower or rp_lower.startswith(sens_lower + os.sep):
+                    return True
+        return False
+
+    # POSIX checks (use posix-style normalization so this is also testable cross-platform).
+    raw_str = str(raw_path or "").strip()
+    candidates = []
+    if raw_str:
+        if raw_str == "~" or raw_str.startswith("~/"):
+            expanded = os.path.expanduser(raw_str)
+            candidates.append(expanded)
+        candidates.append(raw_str)
+    if resolved_path is not None:
+        candidates.append(str(resolved_path))
+
+    home_posix = os.path.expanduser("~").replace("\\", "/").rstrip("/")
+    sensitive_posix = list(_POSIX_SENSITIVE_ROOTS) + [
+        f"{home_posix}/.ssh",
+        f"{home_posix}/.gnupg",
+        "/private/etc",
+    ]
+
+    for c in candidates:
+        norm = c.replace("\\", "/")
+        # Collapse duplicate slashes and trailing slashes (except root "/").
+        while "//" in norm:
+            norm = norm.replace("//", "/")
+        if norm != "/":
+            norm = norm.rstrip("/")
+        if norm == "/":
+            return True
+        for root in sensitive_posix:
+            r = root.replace("\\", "/").rstrip("/")
+            if norm == r or norm.startswith(r + "/"):
+                return True
+    return False
+
+
+def _assert_within_dir(path, target_dir):
+    """Ensure `path` resolves inside `target_dir`; raises ValueError otherwise."""
+    resolved_target = Path(target_dir).resolve()
+    resolved_path = Path(path).resolve()
+    try:
+        resolved_path.relative_to(resolved_target)
+    except ValueError:
+        raise ValueError(f"Refusing to write outside download directory: {resolved_path}")
+    return resolved_path
+
+
+def _unique_filepath(path):
+    """Return `path` if it does not exist, otherwise `<stem> (N)<suffix>`
+    in the same directory so existing files are never silently overwritten."""
+    p = Path(path)
+    if not p.exists():
+        return str(p)
+    stem = p.stem
+    suffix = p.suffix
+    parent = p.parent
+    for idx in range(1, 10000):
+        cand = parent / f"{stem} ({idx}){suffix}"
+        if not cand.exists():
+            return str(cand)
+    raise RuntimeError("Could not allocate a unique filename in target directory.")
+
+
 def resolve_download_dir(raw_dir):
     """Resolve an optional per-request download directory override.
-    Expands ~, resolves to an absolute path, and creates it if needed.
-    Falls back to DOWNLOAD_DIR when empty or invalid."""
+    Expands ~, resolves to an absolute path, blocks sensitive system
+    directories, and creates it if needed. Falls back to DOWNLOAD_DIR
+    when empty, invalid, or blocked."""
     if not raw_dir or not isinstance(raw_dir, str) or not raw_dir.strip():
         return DOWNLOAD_DIR
+    raw_clean = raw_dir.strip()
     try:
-        candidate = Path(raw_dir.strip()).expanduser().resolve()
+        candidate = Path(raw_clean).expanduser().resolve()
+        if _is_sensitive_dir(raw_clean, candidate):
+            warn_msg = (
+                f"Blocked sensitive download directory '{candidate}'; "
+                f"falling back to {DOWNLOAD_DIR}."
+            )
+            sys.stderr.write(f"[retrotube_host] WARNING: {warn_msg}\n")
+            sys.stderr.flush()
+            try:
+                send_log(warn_msg)
+            except OSError:
+                pass
+            return DOWNLOAD_DIR
         candidate.mkdir(parents=True, exist_ok=True)
         return candidate
     except (OSError, ValueError, RuntimeError):
         return DOWNLOAD_DIR
+
+
+def _resolve_allow_lan(req=None):
+    """Return True if LAN/loopback URLs are explicitly allowed via env or request."""
+    if os.environ.get("RETROTUBE_ALLOW_LAN") == "1":
+        return True
+    if isinstance(req, dict) and bool(req.get("allow_lan")):
+        return True
+    return False
+
+
+def _validate_ip_address(ip_obj, allow_lan=False):
+    """Validate a parsed ipaddress object against SSRF rules."""
+    if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
+        ip_obj = ip_obj.ipv4_mapped
+
+    # Always block link-local (incl. 169.254.169.254 metadata), multicast,
+    # and unspecified (0.0.0.0 / ::) even if allow_lan=True.
+    if ip_obj.is_link_local:
+        raise ValueError(f"Blocked link-local address: {ip_obj}")
+    if ip_obj.is_multicast:
+        raise ValueError(f"Blocked multicast address: {ip_obj}")
+    if ip_obj.is_unspecified:
+        raise ValueError(f"Blocked unspecified address: {ip_obj}")
+
+    # Check loopback before is_reserved because Python marks IPv6 ::1 as both
+    # is_loopback and is_reserved.
+    if ip_obj.is_loopback:
+        if allow_lan:
+            return
+        raise ValueError(
+            f"Blocked loopback address ({ip_obj}). Enable 'Allow local network (LAN) streams' "
+            "or set RETROTUBE_ALLOW_LAN=1 to allow local URLs."
+        )
+
+    # Always block reserved ranges (e.g. 240.0.0.0/4) even when allow_lan=True.
+    if ip_obj.is_reserved:
+        raise ValueError(f"Blocked reserved address: {ip_obj}")
+
+    if ip_obj.is_private and not allow_lan:
+        raise ValueError(
+            f"Blocked private network address ({ip_obj}). Enable 'Allow local network (LAN) streams' "
+            "or set RETROTUBE_ALLOW_LAN=1 to allow LAN URLs."
+        )
+
+
+def _url_origin(url):
+    parsed = urllib.parse.urlparse(url)
+    scheme = (parsed.scheme or "").lower()
+    host = (parsed.hostname or "").lower()
+    try:
+        port = parsed.port
+    except ValueError:
+        port = None
+    if port is None:
+        port = 443 if scheme == "https" else (80 if scheme == "http" else None)
+    return (scheme, host, port)
+
+
+def validate_network_url(url, allow_lan=False):
+    """Validate that `url` uses http/https and resolves only to permitted IPs.
+    Returns the stripped URL string on success or raises ValueError."""
+    if not isinstance(url, str) or not url.strip():
+        raise ValueError("URL must be a non-empty string.")
+    url_str = url.strip()
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in url_str):
+        raise ValueError("URL contains invalid control characters.")
+
+    parsed = urllib.parse.urlparse(url_str)
+    scheme = (parsed.scheme or "").lower()
+    if scheme not in ("http", "https"):
+        raise ValueError(f"Unsupported URL scheme '{parsed.scheme}': only http and https are allowed.")
+
+    host = parsed.hostname
+    if not host:
+        raise ValueError("URL must include a valid hostname.")
+
+    try:
+        port = parsed.port
+    except ValueError:
+        raise ValueError("URL contains an invalid port number.")
+
+    host_clean = host.split("%", 1)[0]
+    try:
+        literal_ip = ipaddress.ip_address(host_clean)
+    except ValueError:
+        literal_ip = None
+
+    if literal_ip is not None:
+        _validate_ip_address(literal_ip, allow_lan=allow_lan)
+        return url_str
+
+    lookup_port = port if port is not None else (443 if scheme == "https" else 80)
+    try:
+        infos = socket.getaddrinfo(host, lookup_port, type=socket.SOCK_STREAM)
+    except OSError as e:
+        raise ValueError(f"Could not resolve hostname '{host}': {e}") from e
+
+    if not infos:
+        raise ValueError(f"Hostname '{host}' did not resolve to any IP address.")
+
+    for _family, _socktype, _proto, _canonname, sockaddr in infos:
+        ip_str = sockaddr[0].split("%", 1)[0]
+        ip_obj = ipaddress.ip_address(ip_str)
+        _validate_ip_address(ip_obj, allow_lan=allow_lan)
+
+    return url_str
+
+
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """HTTPRedirectHandler that caps redirect hops, re-validates every
+    redirect target with validate_network_url(), and strips sensitive
+    headers on cross-origin redirects."""
+
+    def __init__(self, allow_lan=False, max_redirects=MAX_DIRECT_SUB_REDIRECTS):
+        self.allow_lan = bool(allow_lan)
+        self.max_redirects = max(0, int(max_redirects))
+        self.max_redirections = self.max_redirects
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        redirect_count = getattr(req, "_retrotube_redirects", 0) + 1
+        if redirect_count > self.max_redirects:
+            raise urllib.error.HTTPError(
+                req.full_url,
+                code,
+                f"Too many redirects (max {self.max_redirects}).",
+                headers,
+                fp,
+            )
+
+        resolved_url = urllib.parse.urljoin(req.full_url, newurl)
+        try:
+            validate_network_url(resolved_url, allow_lan=self.allow_lan)
+        except ValueError as e:
+            raise urllib.error.URLError(f"Redirect blocked: {e}") from e
+
+        new_req = super().redirect_request(req, fp, code, msg, headers, resolved_url)
+        if new_req is None:
+            return None
+
+        new_req._retrotube_redirects = redirect_count
+        if _url_origin(req.full_url) != _url_origin(resolved_url):
+            for hdr_dict in (new_req.headers, new_req.unredirected_hdrs):
+                for key in list(hdr_dict.keys()):
+                    if key.lower() in _SENSITIVE_REDIRECT_HEADERS:
+                        del hdr_dict[key]
+        return new_req
 
 
 def resolve_concurrent_fragments(raw_val):
@@ -363,9 +731,70 @@ def is_generic_title(title, url=None):
     return False
 
 
+def _restrict_windows_acl(path_str):
+    """Best-effort restriction of directory ACL on Windows to current user."""
+    if os.name != "nt":
+        return
+    norm = os.path.normcase(os.path.abspath(str(path_str)))
+    with _ACL_LOCK:
+        if norm in _ACL_RESTRICTED_DIRS:
+            return
+        _ACL_RESTRICTED_DIRS.add(norm)
+    user = os.environ.get("USERNAME")
+    icacls = shutil.which("icacls")
+    if not user or not icacls:
+        return
+    try:
+        subprocess.run(
+            [icacls, str(path_str), "/inheritance:r", "/grant:r", f"{user}:(OI)(CI)F"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=5,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+def _get_cookie_temp_dir():
+    """Return a user-restricted temporary directory path for ephemeral cookie files."""
+    if os.name != "nt":
+        uid = os.getuid() if hasattr(os, "getuid") else "user"
+        cookie_dir = os.path.join(tempfile.gettempdir(), f"retrotube_cookies_{uid}")
+        os.makedirs(cookie_dir, exist_ok=True)
+        try:
+            os.chmod(cookie_dir, 0o700)
+        except OSError:
+            pass
+        return cookie_dir
+
+    candidates = []
+    local_app_data = os.environ.get("LOCALAPPDATA")
+    if local_app_data:
+        candidates.append(os.path.join(local_app_data, "RetroTubeDownloader", "tmp"))
+    candidates.append(os.path.join(tempfile.gettempdir(), "RetroTubeDownloader_tmp"))
+
+    for cand in candidates:
+        try:
+            os.makedirs(cand, exist_ok=True)
+            _restrict_windows_acl(cand)
+            # Probe writability (handles read-only LOCALAPPDATA in sandboxes).
+            test_fd, test_path = tempfile.mkstemp(prefix=".rt_probe_", dir=cand)
+            os.close(test_fd)
+            try:
+                os.remove(test_path)
+            except OSError:
+                pass
+            return cand
+        except OSError:
+            continue
+    return tempfile.gettempdir()
+
+
 def create_temp_cookiefile(cookies):
     """Write a list of Chrome cookie dicts to a temporary Netscape cookie
-    file and return its path, or None if there are no valid cookies.
+    file in a user-restricted temp directory and return its path, or None
+    if there are no valid cookies.
 
     Cookie values are never logged. Callers MUST delete the returned path
     in a finally block via remove_temp_cookiefile()."""
@@ -412,8 +841,14 @@ def create_temp_cookiefile(cookies):
     if not lines:
         return None
 
+    cookie_dir = _get_cookie_temp_dir()
     tmp = tempfile.NamedTemporaryFile(
-        mode="w", suffix=".txt", delete=False, encoding="utf-8"
+        mode="w",
+        prefix="rt_cookie_",
+        suffix=".txt",
+        dir=str(cookie_dir),
+        delete=False,
+        encoding="utf-8",
     )
     tmp_path = tmp.name
     try:
@@ -435,11 +870,20 @@ def create_temp_cookiefile(cookies):
 
 
 def remove_temp_cookiefile(path):
-    """Best-effort deletion of an ephemeral cookie file."""
+    """Best-effort secure overwrite and deletion of an ephemeral cookie file."""
     if not path:
         return
     try:
         if os.path.exists(path):
+            try:
+                size = os.path.getsize(path)
+                if size > 0:
+                    with open(path, "r+b") as f:
+                        f.seek(0)
+                        f.write(b"\x00" * size)
+                        f.flush()
+            except OSError:
+                pass
             os.remove(path)
     except OSError:
         pass
@@ -512,15 +956,15 @@ def build_cookie_header(cookies, url):
 
 def _js_runtime_opts():
     """Enable every JS runtime supported by the installed yt-dlp (deno,
-    node, bun, quickjs) rather than only deno, plus the hash-verified
-    GitHub EJS fallback when yt-dlp-ejs isn't installed locally. Without
-    an active JS runtime, sites like YouTube cannot solve the `n`
-    anti-throttling challenge and cap transfers to ~50-80 KB/s."""
+    node, bun, quickjs) using the locally installed yt-dlp-ejs package.
+    Remote JS component fetching (ejs:github) is disabled by default and
+    only enabled when RETROTUBE_ALLOW_REMOTE_EJS=1 is explicitly set."""
     opts = {}
     try:
         from yt_dlp.YoutubeDL import supported_js_runtimes
         opts["js_runtimes"] = {name: {} for name in supported_js_runtimes.value}
-        opts["remote_components"] = ["ejs:github"]
+        if os.environ.get("RETROTUBE_ALLOW_REMOTE_EJS") == "1":
+            opts["remote_components"] = ["ejs:github"]
     except ImportError:
         pass
     return opts
@@ -565,10 +1009,11 @@ def _make_retry_sleep(job, base, factor, cap):
     return sleep_fn
 
 
-def base_opts(job, req=None):
+def base_opts(job, req=None, target_dir=None):
     ffmpeg_loc = find_ffmpeg()
     req = req or {}
-    target_dir = resolve_download_dir(req.get("download_dir"))
+    if target_dir is None:
+        target_dir = resolve_download_dir(req.get("download_dir"))
     concurrent_frags = resolve_concurrent_fragments(req.get("concurrent_fragments"))
     http_headers = sanitize_http_headers(req.get("http_headers"))
     title_hint = sanitize_filename_stem(req.get("title_hint"))
@@ -817,12 +1262,30 @@ def audio_quality_note(info, audio_format, quality):
 
 
 def run_job_in_thread(req_id, target):
-    """Wraps a worker function so DownloadCancelled -> cleanup + a
-    'cancelled' message, any other exception -> a normal error, and
-    either way the job is dropped from memory when it's done."""
+    """Wraps a worker function so concurrent downloads are capped via
+    DOWNLOAD_SEMAPHORE, DownloadCancelled -> cleanup + 'cancelled',
+    other exceptions -> error, and the job is dropped from memory when done."""
+    with ACTIVE_JOBS_LOCK:
+        active_count = len(ACTIVE_JOBS)
+    if active_count > MAX_QUEUED_DOWNLOADS:
+        unregister_job(req_id)
+        send_error(
+            req_id,
+            f"Too many concurrent/queued downloads (limit {MAX_QUEUED_DOWNLOADS}). "
+            "Wait for an active download to finish and try again.",
+        )
+        return
+
     def runner():
         job = get_job(req_id)
+        acquired = False
         try:
+            while not acquired:
+                if job and job["cancel_event"].is_set():
+                    raise DownloadCancelled("Download cancelled by user.")
+                acquired = DOWNLOAD_SEMAPHORE.acquire(timeout=0.2)
+            if job and job["cancel_event"].is_set():
+                raise DownloadCancelled("Download cancelled by user.")
             target()
         except DownloadCancelled:
             if job:
@@ -844,6 +1307,8 @@ def run_job_in_thread(req_id, target):
                     )
                 send_error(req_id, msg)
         finally:
+            if acquired:
+                DOWNLOAD_SEMAPHORE.release()
             unregister_job(req_id)
 
     t = threading.Thread(target=runner, daemon=True)
@@ -1173,6 +1638,11 @@ def probe(req):
     if not url:
         send_error(req_id, "No URL provided to probe.")
         return
+    try:
+        url = validate_network_url(url, allow_lan=_resolve_allow_lan(req))
+    except ValueError as e:
+        send_error(req_id, str(e))
+        return
     if not require_ytdlp(req_id):
         return
 
@@ -1257,6 +1727,11 @@ def probe_playlist(req):
     if not url:
         send_error(req_id, "No URL provided to probe playlist.")
         return
+    try:
+        url = validate_network_url(url, allow_lan=_resolve_allow_lan(req))
+    except ValueError as e:
+        send_error(req_id, str(e))
+        return
     if not require_ytdlp(req_id):
         return
 
@@ -1331,6 +1806,30 @@ def _normalize_video_format(raw_fmt):
     return "mp4"
 
 
+def _normalize_audio_format(raw_fmt):
+    if isinstance(raw_fmt, str):
+        norm = raw_fmt.strip().lower()
+        if norm in VALID_AUDIO_FORMATS:
+            return norm
+    return "mp3"
+
+
+def _normalize_audio_quality(raw_quality):
+    if raw_quality is None or isinstance(raw_quality, bool):
+        return "best"
+    if isinstance(raw_quality, int):
+        norm = str(raw_quality)
+    elif isinstance(raw_quality, str):
+        norm = raw_quality.strip().lower()
+        if norm.endswith("k"):
+            norm = norm[:-1]
+    else:
+        return "best"
+    if norm in VALID_AUDIO_QUALITIES:
+        return norm
+    return "best"
+
+
 def _normalize_video_height(raw_height):
     """Normalize height to a positive int or None (meaning 'best')."""
     if raw_height is None or isinstance(raw_height, bool):
@@ -1386,6 +1885,11 @@ def download_video(req):
     if not url:
         send_error(req_id, "download_video requires a 'url'.")
         return
+    try:
+        url = validate_network_url(url, allow_lan=_resolve_allow_lan(req))
+    except ValueError as e:
+        send_error(req_id, str(e))
+        return
     if not require_ytdlp(req_id):
         return
 
@@ -1393,13 +1897,13 @@ def download_video(req):
     height_int = _normalize_video_height(req.get("height"))
 
     job = register_job(req_id, "video")
-    opts, ffmpeg_loc = base_opts(job, req)
+    target_dir = resolve_download_dir(req.get("download_dir"))
+    opts, ffmpeg_loc = base_opts(job, req, target_dir=target_dir)
     if not ffmpeg_loc:
         unregister_job(req_id)
         send_error(req_id, "ffmpeg was not found. Install it and make sure it's on your PATH.")
         return
 
-    target_dir = resolve_download_dir(req.get("download_dir"))
     fmt = _build_video_format_selector(video_format, height_int)
     suffix = f"_{height_int}p" if height_int else ""
     opts.update({
@@ -1440,22 +1944,27 @@ def download_video(req):
 def download_audio(req):
     req_id = req.get("id")
     url = req.get("url")
-    audio_format = req.get("format", "mp3")
-    quality = req.get("quality", "best")
+    audio_format = _normalize_audio_format(req.get("format"))
+    quality = _normalize_audio_quality(req.get("quality"))
     if not url:
         send_error(req_id, "download_audio requires a 'url'.")
+        return
+    try:
+        url = validate_network_url(url, allow_lan=_resolve_allow_lan(req))
+    except ValueError as e:
+        send_error(req_id, str(e))
         return
     if not require_ytdlp(req_id):
         return
 
     job = register_job(req_id, "audio")
-    opts, ffmpeg_loc = base_opts(job, req)
+    target_dir = resolve_download_dir(req.get("download_dir"))
+    opts, ffmpeg_loc = base_opts(job, req, target_dir=target_dir)
     if not ffmpeg_loc:
         unregister_job(req_id)
         send_error(req_id, "ffmpeg was not found. Install it and make sure it's on your PATH.")
         return
 
-    target_dir = resolve_download_dir(req.get("download_dir"))
     preferred_quality = "0" if quality == "best" else str(quality)
     quality_suffix = "" if (quality == "best" or audio_format == "wav") else f"_{quality}k"
     if audio_format == "opus" and preferred_quality.isdigit() and int(preferred_quality) > OPUS_MAX_KBPS:
@@ -1503,8 +2012,9 @@ def download_audio(req):
 def download_subtitle(req):
     req_id = req.get("id")
     url = req.get("url")
-    lang = req.get("lang") or req.get("sub_lang") or "en"
-    sub_format = req.get("sub_format") or "srt"
+    raw_lang = req.get("lang") or req.get("sub_lang")
+    lang = _safe_sub_lang(raw_lang, default="en") if raw_lang is not None else "en"
+    sub_format = _normalize_sub_format(req.get("sub_format"))
     auto = req.get("auto")
     if auto is None:
         auto = req.get("sub_auto", False)
@@ -1513,11 +2023,17 @@ def download_subtitle(req):
     if not url:
         send_error(req_id, "download_subtitle requires a 'url'.")
         return
+    try:
+        url = validate_network_url(url, allow_lan=_resolve_allow_lan(req))
+    except ValueError as e:
+        send_error(req_id, str(e))
+        return
     if not require_ytdlp(req_id):
         return
 
     job = register_job(req_id, "subtitles")
-    opts, ffmpeg_loc = base_opts(job, req)
+    target_dir = resolve_download_dir(req.get("download_dir"))
+    opts, ffmpeg_loc = base_opts(job, req, target_dir=target_dir)
     if not ffmpeg_loc:
         unregister_job(req_id)
         send_error(req_id, "ffmpeg was not found. Install it and make sure it's on your PATH.")
@@ -1562,6 +2078,7 @@ def download_subtitle(req):
         finally:
             remove_temp_cookiefile(cookiefile)
 
+        _assert_within_dir(filepath, target_dir)
         clamp_subtitle_overlaps(filepath)
         send_message({"id": req_id, "type": "finished", "filepath": filepath})
 
@@ -1618,11 +2135,11 @@ def _detect_subtitle_ext(url, content_type=None, head_bytes=b"", fallback="srt")
     return fallback
 
 
-def _safe_sub_lang(raw_lang):
+def _safe_sub_lang(raw_lang, default="und"):
     if not isinstance(raw_lang, str):
-        return "und"
+        return default
     cleaned = re.sub(r"[^A-Za-z0-9_-]+", "_", raw_lang.strip()).strip("._-")
-    return cleaned[:32] if cleaned else "und"
+    return cleaned[:32] if cleaned else default
 
 
 def _normalize_sub_format(raw_fmt):
@@ -1633,21 +2150,74 @@ def _normalize_sub_format(raw_fmt):
     return "srt"
 
 
+_BINARY_MAGIC_PREFIXES = (
+    b"\x7fELF",
+    b"MZ",
+    b"\x89PNG\r\n\x1a\n",
+    b"\xff\xd8\xff",
+    b"GIF87a",
+    b"GIF89a",
+    b"PK\x03\x04",
+    b"%PDF-",
+    b"\x1f\x8b",
+    b"OggS",
+    b"fLaC",
+    b"ID3",
+    b"\x1a\x45\xdf\xa3",
+    b"RIFF",
+)
+
+
+def _validate_direct_subtitle_payload(head_bytes):
+    """Reject empty files, binary payloads, and fake playlists/concat scripts
+    before passing downloaded data to ffmpeg or saving it as a subtitle."""
+    if not head_bytes or not head_bytes.strip():
+        raise ValueError("Downloaded subtitle file is empty.")
+
+    for magic in _BINARY_MAGIC_PREFIXES:
+        if head_bytes.startswith(magic):
+            raise ValueError("Downloaded file appears to be binary, not a text subtitle.")
+    if len(head_bytes) >= 8 and head_bytes[4:8] == b"ftyp":
+        raise ValueError("Downloaded file appears to be a media container, not a subtitle.")
+
+    is_utf16 = head_bytes.startswith((b"\xff\xfe", b"\xfe\xff"))
+    if not is_utf16 and b"\x00" in head_bytes:
+        raise ValueError("Downloaded file contains null bytes and does not appear to be a text subtitle.")
+
+    encoding = "utf-16" if is_utf16 else "utf-8-sig"
+    text = head_bytes.decode(encoding, errors="replace")
+    upper_lines = [ln.strip().upper() for ln in text.splitlines() if ln.strip()]
+    if not upper_lines:
+        raise ValueError("Downloaded subtitle file contains no text.")
+
+    first_line = upper_lines[0]
+    if first_line.startswith("<!DOCTYPE HTML") or first_line.startswith("<HTML"):
+        raise ValueError("Downloaded file appears to be an HTML page, not a subtitle.")
+
+    for ln in upper_lines[:20]:
+        if ln.startswith("#EXTM3U") or ln.startswith("#EXT-X-") or ln.startswith("FFCONCAT"):
+            raise ValueError("Rejected playlist/concat file masquerading as a subtitle.")
+
+
 def download_direct_subtitle(req):
     """Download a direct subtitle URL (<track> or sniffed .vtt/.srt/.ass/.ttml)
-    via urllib.request with forwarded headers/cookies, convert via ffmpeg
-    if needed, clamp cue overlaps, and save to <target_dir>/<safe_title>.<lang>.<sub_format>."""
+    via urllib.request with SSRF-safe redirects and forwarded headers/cookies,
+    convert via restricted ffmpeg if needed, clamp cue overlaps, and save to
+    <target_dir>/<safe_title>.<lang>.<sub_format> without silent overwrite."""
     req_id = req.get("id")
     url = req.get("url")
     if not url:
         send_error(req_id, "download_direct_subtitle requires a 'url'.")
         return
 
-    parsed = urllib.parse.urlparse(url)
-    if parsed.scheme.lower() not in ("http", "https"):
-        send_error(req_id, "download_direct_subtitle only supports http/https URLs.")
+    allow_lan = _resolve_allow_lan(req)
+    try:
+        url = validate_network_url(url, allow_lan=allow_lan)
+    except ValueError as e:
+        send_error(req_id, str(e))
         return
 
+    parsed = urllib.parse.urlparse(url)
     lang = _safe_sub_lang(req.get("lang") or req.get("sub_lang") or "und")
     sub_format = _normalize_sub_format(req.get("sub_format"))
     target_dir = resolve_download_dir(req.get("download_dir"))
@@ -1661,12 +2231,13 @@ def download_direct_subtitle(req):
     if not safe_title:
         safe_title = "subtitle"
 
+    raw_final_path = _assert_within_dir(target_dir / f"{safe_title}.{lang}.{sub_format}", target_dir)
     job = register_job(req_id, "subtitles")
 
     def work():
         src_tmp_path = None
         conv_tmp_path = None
-        final_path = str(target_dir / f"{safe_title}.{lang}.{sub_format}")
+        final_path = None
         try:
             if job["cancel_event"].is_set():
                 raise DownloadCancelled("Download cancelled by user.")
@@ -1687,10 +2258,13 @@ def download_direct_subtitle(req):
             })
 
             request = urllib.request.Request(url, headers=req_headers)
+            opener = urllib.request.build_opener(
+                _SafeRedirectHandler(allow_lan=allow_lan, max_redirects=MAX_DIRECT_SUB_REDIRECTS)
+            )
             last_sent = time.monotonic()
             downloaded = 0
 
-            with urllib.request.urlopen(request, timeout=30) as resp:
+            with opener.open(request, timeout=30) as resp:
                 resp_headers = getattr(resp, "headers", None)
                 content_type = resp_headers.get("Content-Type") if resp_headers else None
                 content_length = None
@@ -1700,10 +2274,20 @@ def download_direct_subtitle(req):
                         content_length = int(raw_cl) if raw_cl else None
                     except (TypeError, ValueError):
                         content_length = None
+                if content_length is not None and content_length > MAX_DIRECT_SUB_BYTES:
+                    raise ValueError(
+                        f"Subtitle file is too large ({content_length} bytes; max {MAX_DIRECT_SUB_BYTES} bytes)."
+                    )
 
                 first_chunk = resp.read(16384)
                 if job["cancel_event"].is_set():
                     raise DownloadCancelled("Download cancelled by user.")
+                if len(first_chunk) > MAX_DIRECT_SUB_BYTES:
+                    raise ValueError(
+                        f"Subtitle file exceeded maximum size of {MAX_DIRECT_SUB_BYTES} bytes."
+                    )
+
+                _validate_direct_subtitle_payload(first_chunk)
 
                 src_ext = _detect_subtitle_ext(
                     url, content_type=content_type, head_bytes=first_chunk, fallback=sub_format
@@ -1724,6 +2308,10 @@ def download_direct_subtitle(req):
                     while chunk:
                         if job["cancel_event"].is_set():
                             raise DownloadCancelled("Download cancelled by user.")
+                        if downloaded + len(chunk) > MAX_DIRECT_SUB_BYTES:
+                            raise ValueError(
+                                f"Subtitle file exceeded maximum size of {MAX_DIRECT_SUB_BYTES} bytes."
+                            )
                         src_tmp.write(chunk)
                         downloaded += len(chunk)
                         now = time.monotonic()
@@ -1755,11 +2343,13 @@ def download_direct_subtitle(req):
             })
 
             if src_ext == sub_format:
-                try:
-                    os.replace(src_tmp_path, final_path)
-                except OSError:
-                    shutil.move(src_tmp_path, final_path)
-                src_tmp_path = None
+                with _FINALIZE_FILE_LOCK:
+                    final_path = str(_assert_within_dir(_unique_filepath(raw_final_path), target_dir))
+                    try:
+                        os.replace(src_tmp_path, final_path)
+                    except OSError:
+                        shutil.move(src_tmp_path, final_path)
+                    src_tmp_path = None
             else:
                 ffmpeg_loc = find_ffmpeg()
                 if not ffmpeg_loc:
@@ -1777,21 +2367,27 @@ def download_direct_subtitle(req):
                 conv_tmp.close()
                 job["tmp_files"].add(conv_tmp_path)
 
+                ffmpeg_cmd = [
+                    ffmpeg_loc,
+                    "-y",
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-protocol_whitelist",
+                    "file",
+                ]
+                in_fmt = _FFMPEG_SUB_INPUT_FORMATS.get(src_ext)
+                if in_fmt:
+                    ffmpeg_cmd.extend(["-f", in_fmt])
+                ffmpeg_cmd.extend(["-i", src_tmp_path, conv_tmp_path])
+
                 proc = subprocess.Popen(
-                    [
-                        ffmpeg_loc,
-                        "-y",
-                        "-hide_banner",
-                        "-loglevel",
-                        "error",
-                        "-i",
-                        src_tmp_path,
-                        conv_tmp_path,
-                    ],
+                    ffmpeg_cmd,
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.PIPE,
                 )
                 stderr_bytes = b""
+                deadline = time.monotonic() + FFMPEG_SUB_TIMEOUT_SEC
                 while True:
                     if job["cancel_event"].is_set():
                         proc.terminate()
@@ -1801,8 +2397,19 @@ def download_direct_subtitle(req):
                             proc.kill()
                             proc.communicate()
                         raise DownloadCancelled("Download cancelled by user.")
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        proc.terminate()
+                        try:
+                            proc.communicate(timeout=3)
+                        except subprocess.TimeoutExpired:
+                            proc.kill()
+                            proc.communicate()
+                        raise RuntimeError(
+                            f"ffmpeg subtitle conversion timed out after {FFMPEG_SUB_TIMEOUT_SEC}s."
+                        )
                     try:
-                        _, stderr_bytes = proc.communicate(timeout=0.05)
+                        _, stderr_bytes = proc.communicate(timeout=min(0.2, remaining))
                         break
                     except subprocess.TimeoutExpired:
                         continue
@@ -1816,15 +2423,17 @@ def download_direct_subtitle(req):
                 if job["cancel_event"].is_set():
                     raise DownloadCancelled("Download cancelled by user.")
 
-                try:
-                    os.replace(conv_tmp_path, final_path)
-                except OSError:
-                    shutil.move(conv_tmp_path, final_path)
-                conv_tmp_path = None
+                with _FINALIZE_FILE_LOCK:
+                    final_path = str(_assert_within_dir(_unique_filepath(raw_final_path), target_dir))
+                    try:
+                        os.replace(conv_tmp_path, final_path)
+                    except OSError:
+                        shutil.move(conv_tmp_path, final_path)
+                    conv_tmp_path = None
 
             if job["cancel_event"].is_set():
                 try:
-                    if os.path.exists(final_path):
+                    if final_path and os.path.exists(final_path):
                         os.remove(final_path)
                 except OSError:
                     pass
@@ -1885,20 +2494,50 @@ ACTIONS = {
 THREADED_ACTIONS = {"probe", "probe_playlist"}
 
 
+class _ExecutorTask:
+    """Thin handle around a concurrent.futures.Future supporting Thread-like .join()."""
+
+    def __init__(self, future):
+        self.future = future
+
+    def join(self, timeout=None):
+        try:
+            self.future.result(timeout=timeout)
+        except Exception:
+            pass
+
+    def done(self):
+        return self.future.done()
+
+    def cancel(self):
+        return self.future.cancel()
+
+    def result(self, timeout=None):
+        return self.future.result(timeout=timeout)
+
+
+def _report_unhandled_error(req_id, exc):
+    sys.stderr.write(
+        f"[retrotube_host] Unhandled error for request {req_id}:\n{traceback.format_exc()}\n"
+    )
+    sys.stderr.flush()
+    msg = str(exc).strip() or type(exc).__name__
+    send_error(req_id, f"Unhandled error: {msg}")
+
+
 def _dispatch_action(action, handler, req):
     if action in THREADED_ACTIONS:
         def runner():
             try:
                 handler(req)
             except Exception as e:
-                send_error(req.get("id"), f"Unhandled error: {e}\n{traceback.format_exc()}")
-        t = threading.Thread(target=runner, daemon=True)
-        t.start()
-        return t
+                _report_unhandled_error(req.get("id"), e)
+        future = PROBE_EXECUTOR.submit(runner)
+        return _ExecutorTask(future)
     try:
         handler(req)
     except Exception as e:
-        send_error(req.get("id"), f"Unhandled error: {e}\n{traceback.format_exc()}")
+        _report_unhandled_error(req.get("id"), e)
     return None
 
 
@@ -1915,8 +2554,12 @@ def main():
             req = read_message()
         except SystemExit:
             raise
-        except Exception:
-            send_log(f"Malformed message from extension:\n{traceback.format_exc()}")
+        except Exception as e:
+            sys.stderr.write(
+                f"[retrotube_host] Malformed message from extension:\n{traceback.format_exc()}\n"
+            )
+            sys.stderr.flush()
+            send_log(f"Malformed message from extension: {e}")
             continue
 
         action = req.get("action")

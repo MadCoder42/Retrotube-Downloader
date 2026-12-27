@@ -56,18 +56,25 @@
         "fonts/PressStart2P-Regular.ttf",
         "fonts/SpaceGrotesk-Variable.woff2"
       ],
-      "matches": ["<all_urls>"]
+      "matches": ["<all_urls>"],
+      "use_dynamic_url": true
     }
   ],
 
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'none';"
+  },
+
   "permissions": [
     "nativeMessaging",
-    "activeTab",
     "storage",
     "alarms",
     "webRequest",
-    "cookies",
     "tabs"
+  ],
+
+  "optional_permissions": [
+    "cookies"
   ],
 
   "host_permissions": ["<all_urls>"],

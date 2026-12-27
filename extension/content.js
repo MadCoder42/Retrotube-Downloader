@@ -68,6 +68,10 @@
   };
 
   const HEADLESS_ID = "__headless__";
+  const DETACHED_EVENT_NAME = "retrotube:detached_media";
+  const MAX_HEADLESS_SOURCES = 16;
+  const MAX_PROBE_CACHE = 50;
+  const PROBE_CACHE_TTL_MS = 10 * 60 * 1000;
   const ICON_URL = chrome.runtime.getURL("icons/icon48.png");
   const FONT_URL = chrome.runtime.getURL("fonts/PressStart2P-Regular.ttf");
   const UI_FONT_URL = chrome.runtime.getURL("fonts/SpaceGrotesk-Variable.woff2");
@@ -113,6 +117,10 @@
   let settings = RTS.normalizeSettings(null);
   let storedTheme = null; // "dark" | "light" | null
   let isActive = false;
+  let discoveryListenersAttached = false;
+  let uiMounted = false;
+  let heavyListenersAttached = false;
+  let frameMediaHydrated = false;
 
   // Shadow DOM refs
   let fontStyleEl = null;
@@ -130,6 +138,7 @@
   // Media tracking
   let nextMediaSeq = 1;
   const elementToId = new WeakMap();
+  const hiddenElementToKey = new WeakMap();
   const trackedMedia = new Map();     // mediaId -> MediaEntry
   const headlessSources = new Map();  // sourceId -> HeadlessSource
   let sniffedStreams = [];             // latest sniffed streams from background.js
@@ -1072,7 +1081,7 @@
       "overflow:visible !important;z-index:2147483647 !important;pointer-events:none !important;" +
       "margin:0 !important;padding:0 !important;border:0 !important;background:transparent !important;";
 
-    shadowRoot = hostEl.attachShadow({ mode: "open" });
+    shadowRoot = hostEl.attachShadow({ mode: "closed" });
 
     const styleEl = document.createElement("style");
     styleEl.textContent = buildShadowCss();
@@ -1101,6 +1110,7 @@
     shadowRoot.appendChild(uiRoot);
 
     getFullscreenParent().appendChild(hostEl);
+    uiMounted = true;
   }
 
   function teardownShadowUi() {
@@ -1137,6 +1147,7 @@
     dockLayer = null;
     progressLayer = null;
     dropdownLayer = null;
+    uiMounted = false;
   }
 
   /* ---------------------------------------------------------------- */
@@ -1346,6 +1357,13 @@
   }
 
   function findActivePlayerTrackUrl() {
+    // Only scan when the headless dock or headless dropdown is actually active.
+    const headlessActive =
+      headlessSources.size > 0 ||
+      (openDropdown && openDropdown.mediaId === HEADLESS_ID) ||
+      (dockBtn && dockBtn.isConnected);
+    if (!headlessActive) return "";
+
     const host = getEffectiveHostname();
 
     // 1. SoundCloud persistent bottom playback bar
@@ -1363,6 +1381,7 @@
           if (trackUrl) return trackUrl;
         }
       }
+      return "";
     }
 
     // 2. YouTube Music persistent player bar
@@ -1374,23 +1393,43 @@
         const abs = toAbsoluteHttpUrl(ytmLink.href || ytmLink.getAttribute("href"));
         if (abs) return abs;
       }
+      return "";
     }
 
     // 3. Generic persistent audio player bars (Mixcloud, Bandcamp, podcast web players, etc.)
-    const genericContainers = document.querySelectorAll(
-      '.playControls, [class*="playerBar"], [class*="player-bar"], [class*="nowPlaying"], [class*="now-playing"], [class*="playback"]'
-    );
+    // Scope generic fallback selectors to likely player landmarks instead of full-document wildcards.
+    const LANDMARK_SEL =
+      'footer, aside, [role="region"], [role="complementary"], [class*="player"]';
+    const PLAYER_BAR_SEL =
+      '.playControls, [class*="playerBar"], [class*="player-bar"], [class*="nowPlaying"], [class*="now-playing"], [class*="playback"]';
     const ITEM_LINK_RE = /\/(watch\?.*v=|track\/|tracks\/|episode\/|song\/|audio\/|video\/)/i;
-    for (const container of genericContainers) {
-      const links = container.querySelectorAll("a[href]");
-      if (links.length > 20) continue;
-      for (const a of links) {
-        const abs = toAbsoluteHttpUrl(a.href || a.getAttribute("href"));
-        if (!abs) continue;
-        if (typeof RTS.isFeedOrCollectionUrl === "function" && RTS.isFeedOrCollectionUrl(abs)) {
-          continue;
+
+    const landmarks = document.querySelectorAll(LANDMARK_SEL);
+    const seenContainers = new Set();
+    const maxLandmarks = Math.min(landmarks.length, 24);
+
+    for (let i = 0; i < maxLandmarks; i++) {
+      const landmark = landmarks[i];
+      const containers = [];
+      if (typeof landmark.matches === "function" && landmark.matches(PLAYER_BAR_SEL)) {
+        containers.push(landmark);
+      }
+      const nested = landmark.querySelectorAll(PLAYER_BAR_SEL);
+      for (const n of nested) containers.push(n);
+
+      for (const container of containers) {
+        if (seenContainers.has(container)) continue;
+        seenContainers.add(container);
+        const links = container.querySelectorAll("a[href]");
+        if (links.length > 20) continue;
+        for (const a of links) {
+          const abs = toAbsoluteHttpUrl(a.href || a.getAttribute("href"));
+          if (!abs) continue;
+          if (typeof RTS.isFeedOrCollectionUrl === "function" && RTS.isFeedOrCollectionUrl(abs)) {
+            continue;
+          }
+          if (ITEM_LINK_RE.test(abs)) return abs;
         }
-        if (ITEM_LINK_RE.test(abs)) return abs;
       }
     }
 
@@ -1566,14 +1605,15 @@
     btn.addEventListener("mouseenter", () => {
       const entry = trackedMedia.get(mediaId);
       if (entry) entry.hoveringBtn = true;
-      updateIconVisibility(mediaId);
+      scheduleReposition();
     });
     btn.addEventListener("mouseleave", () => {
       const entry = trackedMedia.get(mediaId);
       if (entry) entry.hoveringBtn = false;
-      updateIconVisibility(mediaId);
+      scheduleReposition();
     });
     btn.addEventListener("click", (e) => {
+      if (!e.isTrusted) return;
       e.preventDefault();
       e.stopPropagation();
       toggleDropdown(mediaId, btn);
@@ -1585,6 +1625,7 @@
 
   function ensureTrackedVisibleMedia(el, markPlayed) {
     if (!isActive || !el) return null;
+    ensureUiMounted();
     let mediaId = elementToId.get(el);
     let entry = mediaId ? trackedMedia.get(mediaId) : null;
 
@@ -1625,6 +1666,33 @@
     return entry;
   }
 
+  function setHeadlessSource(id, record) {
+    if (!headlessSources.has(id) && headlessSources.size >= MAX_HEADLESS_SOURCES) {
+      // Evict oldest non-playing entry first; if all are playing, evict oldest overall.
+      let evictKey = null;
+      let evictTime = Infinity;
+      for (const [k, v] of headlessSources.entries()) {
+        if (!v.playing && (v.lastSeen || 0) < evictTime) {
+          evictTime = v.lastSeen || 0;
+          evictKey = k;
+        }
+      }
+      if (evictKey === null) {
+        evictTime = Infinity;
+        for (const [k, v] of headlessSources.entries()) {
+          if ((v.lastSeen || 0) < evictTime) {
+            evictTime = v.lastSeen || 0;
+            evictKey = k;
+          }
+        }
+      }
+      if (evictKey !== null) {
+        headlessSources.delete(evictKey);
+      }
+    }
+    headlessSources.set(id, record);
+  }
+
   function hasHeadlessMedia() {
     if (!settings.headlessAudioDock) return false;
     if (headlessSources.size > 0) return true;
@@ -1638,7 +1706,7 @@
   }
 
   function updateHeadlessDock() {
-    if (!isActive || !dockLayer) return;
+    if (!isActive) return;
     const show = hasHeadlessMedia();
     if (!show) {
       if (dockBtn) {
@@ -1648,8 +1716,11 @@
       if (openDropdown && openDropdown.mediaId === HEADLESS_ID) {
         closeDropdown();
       }
+      maybeSuspendIdleUiListeners();
       return;
     }
+
+    if (!dockLayer) return;
 
     if (!dockBtn) {
       dockBtn = document.createElement("button");
@@ -1674,6 +1745,7 @@
       dockBtn.appendChild(led);
 
       dockBtn.addEventListener("click", (e) => {
+        if (!e.isTrusted) return;
         e.preventDefault();
         e.stopPropagation();
         toggleDropdown(HEADLESS_ID, dockBtn);
@@ -1688,12 +1760,13 @@
 
   function registerHiddenDomAudio(el, playing) {
     if (!isActive || !el) return;
-    let key = el.__rtHiddenKey;
+    ensureUiMounted();
+    let key = hiddenElementToKey.get(el);
     if (!key) {
       key = "hidden_" + nextMediaSeq++;
-      el.__rtHiddenKey = key;
+      hiddenElementToKey.set(el, key);
     }
-    headlessSources.set(key, {
+    setHeadlessSource(key, {
       id: key,
       kind: "hidden_dom",
       tagName: (el.tagName || "AUDIO").toLowerCase(),
@@ -1710,8 +1783,10 @@
     const { visible } = isElementVisibleForOverlay(el);
     if (visible) {
       // If it was previously registered as hidden DOM audio, clean that entry
-      if (el.__rtHiddenKey) {
-        headlessSources.delete(el.__rtHiddenKey);
+      const hiddenKey = hiddenElementToKey.get(el);
+      if (hiddenKey) {
+        headlessSources.delete(hiddenKey);
+        hiddenElementToKey.delete(el);
         updateHeadlessDock();
       }
       ensureTrackedVisibleMedia(el, true);
@@ -1800,26 +1875,21 @@
     );
   }
 
-  function updateIconVisibility(mediaId) {
-    const entry = trackedMedia.get(mediaId);
-    if (!entry || !entry.btnEl) return;
-
-    const { visible, rect } = isElementVisibleForOverlay(entry.el);
+  function computeIconPlan(mediaId, entry, vis, vw, vh) {
+    const isOpen = !!(openDropdown && openDropdown.mediaId === mediaId);
+    const visible = !!(vis && vis.visible);
+    const rect = vis ? vis.rect : null;
     const inView =
       visible &&
       rect &&
       rect.bottom > 10 &&
-      rect.top < window.innerHeight - 10 &&
+      rect.top < vh - 10 &&
       rect.right > 10 &&
-      rect.left < window.innerWidth - 10;
+      rect.left < vw - 10;
 
     if (!inView) {
-      entry.btnEl.classList.add("rt-hidden");
-      return;
+      return { mediaId, entry, isOpen, show: false, top: 0, left: 0 };
     }
-
-    const isOpen = !!(openDropdown && openDropdown.mediaId === mediaId);
-    entry.btnEl.classList.toggle("rt-open", isOpen);
 
     let show = false;
     if (isOpen) {
@@ -1830,64 +1900,123 @@
       show = entry.hasPlayed;
     }
 
-    entry.btnEl.classList.toggle("rt-hidden", !show);
-    if (!show) return;
+    if (!show) {
+      return { mediaId, entry, isOpen, show: false, top: 0, left: 0 };
+    }
 
     const btnSize = 32;
     const inset = 8;
     const minTop = Math.max(4, rect.top + inset);
     const maxTop = Math.max(minTop, rect.bottom - btnSize - inset);
-    const top = Math.min(Math.max(rect.top + inset, 4), maxTop);
+    const top = Math.round(Math.min(Math.max(rect.top + inset, 4), maxTop));
 
     let left =
       settings.iconPosition === "top-left"
         ? rect.left + inset
         : rect.right - btnSize - inset;
-    left = Math.max(4, Math.min(left, window.innerWidth - btnSize - 4));
+    left = Math.round(Math.max(4, Math.min(left, vw - btnSize - 4)));
 
-    entry.btnEl.style.top = `${Math.round(top)}px`;
-    entry.btnEl.style.left = `${Math.round(left)}px`;
+    return { mediaId, entry, isOpen, show: true, top, left };
+  }
+
+  function applyIconPlan(plan) {
+    const btn = plan.entry && plan.entry.btnEl;
+    if (!btn) return;
+    btn.classList.toggle("rt-open", plan.isOpen);
+    btn.classList.toggle("rt-hidden", !plan.show);
+    if (!plan.show) return;
+    btn.style.top = `${plan.top}px`;
+    btn.style.left = `${plan.left}px`;
+  }
+
+  function computeProgressStackPlan(mediaId, stackEl, stackHeight, vis, vw, vh, dockVisible) {
+    const stackWidth = 280;
+    if (vis && vis.visible && vis.rect && vis.rect.bottom > 0 && vis.rect.top < vh) {
+      const rect = vis.rect;
+      // Prefer directly above the media element; if too close to viewport top, tuck inside top edge
+      let top = rect.top - stackHeight - 6;
+      if (top < 6) {
+        top = Math.max(6, rect.top + 8);
+      }
+      top = Math.round(Math.min(top, Math.max(6, vh - stackHeight - 6)));
+
+      let left =
+        settings.iconPosition === "top-left"
+          ? rect.left + 8
+          : rect.right - stackWidth - 8;
+      left = Math.round(Math.max(8, Math.min(left, vw - stackWidth - 8)));
+
+      return { stackEl, anchored: true, top, left, bottom: 0 };
+    }
+
+    // Fallback (Headless Audio Dock or detached/offscreen media): anchor above bottom-right dock
+    return { stackEl, anchored: false, top: 0, left: 0, bottom: dockVisible ? 56 : 16 };
+  }
+
+  function applyProgressStackPlan(plan) {
+    const stackEl = plan.stackEl;
+    if (plan.anchored) {
+      stackEl.style.top = `${plan.top}px`;
+      stackEl.style.left = `${plan.left}px`;
+      stackEl.style.right = "auto";
+      stackEl.style.bottom = "auto";
+    } else {
+      stackEl.style.top = "auto";
+      stackEl.style.left = "auto";
+      stackEl.style.right = "16px";
+      stackEl.style.bottom = `${plan.bottom}px`;
+    }
+  }
+
+  function computeDropdownPlan(dd, aRect, ddWidth, ddHeight, vw, vh) {
+    const margin = 8;
+
+    // Vertical: prefer below anchor; flip above if bottom clips
+    let top = aRect.bottom + 6;
+    if (top + ddHeight + margin > vh) {
+      const aboveTop = aRect.top - ddHeight - 6;
+      if (aboveTop >= margin) {
+        top = aboveTop;
+      } else {
+        top = Math.max(margin, vh - ddHeight - margin);
+      }
+    }
+
+    // Horizontal: align right edge if anchor is on right half, else align left edge
+    let left;
+    if (aRect.left + aRect.width / 2 > vw / 2) {
+      left = aRect.right - ddWidth;
+    } else {
+      left = aRect.left;
+    }
+    left = Math.max(margin, Math.min(left, vw - ddWidth - margin));
+
+    return {
+      dd,
+      close: false,
+      top: Math.round(top),
+      left: Math.round(left),
+    };
   }
 
   function positionProgressStack(mediaId) {
     const stackEl = progressStacks.get(mediaId);
     if (!stackEl || !stackEl.isConnected) return;
 
-    const stackWidth = 280;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
     const stackHeight = stackEl.offsetHeight || 72;
-
-    const entry = mediaId !== HEADLESS_ID ? trackedMedia.get(mediaId) : null;
-    if (entry && entry.el && entry.el.isConnected) {
-      const { visible, rect } = isElementVisibleForOverlay(entry.el);
-      if (visible && rect && rect.bottom > 0 && rect.top < window.innerHeight) {
-        // Prefer directly above the media element; if too close to viewport top, tuck inside top edge
-        let top = rect.top - stackHeight - 6;
-        if (top < 6) {
-          top = Math.max(6, rect.top + 8);
-        }
-        top = Math.min(top, Math.max(6, window.innerHeight - stackHeight - 6));
-
-        let left;
-        if (settings.iconPosition === "top-left") {
-          left = rect.left + 8;
-        } else {
-          left = rect.right - stackWidth - 8;
-        }
-        left = Math.max(8, Math.min(left, window.innerWidth - stackWidth - 8));
-
-        stackEl.style.top = `${Math.round(top)}px`;
-        stackEl.style.left = `${Math.round(left)}px`;
-        stackEl.style.right = "auto";
-        stackEl.style.bottom = "auto";
-        return;
+    const dockVisible = !!(dockBtn && dockBtn.isConnected);
+    let vis = null;
+    if (mediaId !== HEADLESS_ID) {
+      const entry = trackedMedia.get(mediaId);
+      if (entry && entry.el && entry.el.isConnected && entry.inViewport !== false) {
+        vis = isElementVisibleForOverlay(entry.el);
       }
     }
-
-    // Fallback (Headless Audio Dock or detached/offscreen media): anchor above bottom-right dock
-    stackEl.style.top = "auto";
-    stackEl.style.left = "auto";
-    stackEl.style.right = "16px";
-    stackEl.style.bottom = dockBtn && dockBtn.isConnected ? "56px" : "16px";
+    applyProgressStackPlan(
+      computeProgressStackPlan(mediaId, stackEl, stackHeight, vis, vw, vh, dockVisible)
+    );
   }
 
   function positionOpenDropdown() {
@@ -1898,41 +2027,21 @@
       closeDropdown();
       return;
     }
-
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
     const aRect = anchor.getBoundingClientRect();
     const ddWidth = dd.offsetWidth || 304;
     const ddHeight = dd.offsetHeight || 280;
-    const margin = 8;
-
-    // Vertical: prefer below anchor; flip above if bottom clips
-    let top = aRect.bottom + 6;
-    if (top + ddHeight + margin > window.innerHeight) {
-      const aboveTop = aRect.top - ddHeight - 6;
-      if (aboveTop >= margin) {
-        top = aboveTop;
-      } else {
-        top = Math.max(margin, window.innerHeight - ddHeight - margin);
-      }
-    }
-
-    // Horizontal: align right edge if anchor is on right half, else align left edge
-    let left;
-    if (aRect.left + aRect.width / 2 > window.innerWidth / 2) {
-      left = aRect.right - ddWidth;
-    } else {
-      left = aRect.left;
-    }
-    left = Math.max(margin, Math.min(left, window.innerWidth - ddWidth - margin));
-
-    dd.style.top = `${Math.round(top)}px`;
-    dd.style.left = `${Math.round(left)}px`;
+    const plan = computeDropdownPlan(dd, aRect, ddWidth, ddHeight, vw, vh);
+    dd.style.top = `${plan.top}px`;
+    dd.style.left = `${plan.left}px`;
   }
 
   function runReposition() {
     repositionRaf = 0;
     if (!isActive) return;
 
-    // Detect SPA route transitions
+    // Detect SPA route transitions (pure state update, zero DOM access)
     if (location.href !== lastPageHref) {
       lastPageHref = location.href;
       for (const entry of trackedMedia.values()) {
@@ -1943,33 +2052,164 @@
       headlessSelectedStreamUrl = null;
     }
 
+    // -----------------------------------------------------------------
+    // PHASE 1: BATCH READS (zero DOM writes in this phase)
+    // -----------------------------------------------------------------
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const dockVisible = !!(dockBtn && dockBtn.isConnected);
+
+    const disconnectedIds = [];
+    const measuredMedia = new Map();
+    const iconPlans = [];
+    const iconPlanById = new Map();
+
     for (const [mediaId, entry] of trackedMedia.entries()) {
       if (!entry.el || !entry.el.isConnected) {
-        if (entry.btnEl) entry.btnEl.remove();
-        trackedMedia.delete(mediaId);
-        if (openDropdown && openDropdown.mediaId === mediaId) closeDropdown();
+        disconnectedIds.push(mediaId);
         continue;
       }
-      updateIconVisibility(mediaId);
+      if (!entry.btnEl) continue;
+
+      const isOpen = !!(openDropdown && openDropdown.mediaId === mediaId);
+      let vis = null;
+      // Skip expensive getComputedStyle/getBoundingClientRect for offscreen elements
+      // unless the dropdown is currently anchored to this element.
+      if (entry.inViewport !== false || isOpen) {
+        vis = isElementVisibleForOverlay(entry.el);
+        measuredMedia.set(mediaId, vis);
+      }
+
+      const plan = computeIconPlan(mediaId, entry, vis, vw, vh);
+      iconPlans.push(plan);
+      iconPlanById.set(mediaId, plan);
     }
 
-    for (const mediaId of progressStacks.keys()) {
-      positionProgressStack(mediaId);
+    const progressPlans = [];
+    for (const [mediaId, stackEl] of progressStacks.entries()) {
+      if (!stackEl || !stackEl.isConnected) continue;
+      const stackHeight = stackEl.offsetHeight || 72;
+      let vis = null;
+      if (mediaId !== HEADLESS_ID) {
+        if (measuredMedia.has(mediaId)) {
+          vis = measuredMedia.get(mediaId);
+        } else {
+          const entry = trackedMedia.get(mediaId);
+          if (entry && entry.el && entry.el.isConnected && entry.inViewport !== false) {
+            vis = isElementVisibleForOverlay(entry.el);
+            measuredMedia.set(mediaId, vis);
+          }
+        }
+      }
+      progressPlans.push(
+        computeProgressStackPlan(mediaId, stackEl, stackHeight, vis, vw, vh, dockVisible)
+      );
     }
 
-    if (openDropdown) {
-      positionOpenDropdown();
+    let dropdownPlan = null;
+    if (openDropdown && openDropdown.el && openDropdown.el.isConnected) {
+      const dd = openDropdown.el;
+      const anchor = openDropdown.anchorEl;
+      if (!anchor || !anchor.isConnected || disconnectedIds.includes(openDropdown.mediaId)) {
+        dropdownPlan = { close: true };
+      } else {
+        const ddWidth = dd.offsetWidth || 304;
+        const ddHeight = dd.offsetHeight || 280;
+        let aRect = null;
+        // If anchored to a floating media button whose new rect was just computed,
+        // derive its updated rect without an interleaved read-after-write.
+        const plannedIcon =
+          openDropdown.mediaId !== HEADLESS_ID ? iconPlanById.get(openDropdown.mediaId) : null;
+        if (plannedIcon && plannedIcon.show && plannedIcon.entry.btnEl === anchor) {
+          aRect = {
+            top: plannedIcon.top,
+            left: plannedIcon.left,
+            right: plannedIcon.left + 32,
+            bottom: plannedIcon.top + 32,
+            width: 32,
+            height: 32,
+          };
+        } else {
+          aRect = anchor.getBoundingClientRect();
+        }
+        dropdownPlan = computeDropdownPlan(dd, aRect, ddWidth, ddHeight, vw, vh);
+      }
+    }
+
+    // -----------------------------------------------------------------
+    // PHASE 2: BATCH WRITES (zero DOM reads in this phase)
+    // -----------------------------------------------------------------
+    for (const mediaId of disconnectedIds) {
+      const entry = trackedMedia.get(mediaId);
+      if (entry && entry.btnEl) entry.btnEl.remove();
+      trackedMedia.delete(mediaId);
+    }
+
+    for (const plan of iconPlans) {
+      applyIconPlan(plan);
+    }
+
+    for (const plan of progressPlans) {
+      applyProgressStackPlan(plan);
+    }
+
+    if (dropdownPlan) {
+      if (dropdownPlan.close) {
+        closeDropdown();
+      } else if (openDropdown && openDropdown.el === dropdownPlan.dd) {
+        dropdownPlan.dd.style.top = `${dropdownPlan.top}px`;
+        dropdownPlan.dd.style.left = `${dropdownPlan.left}px`;
+      }
+    }
+
+    if (disconnectedIds.length > 0) {
+      maybeSuspendIdleUiListeners();
     }
   }
 
   function scheduleReposition() {
     if (!isActive || repositionRaf) return;
+    if (trackedMedia.size === 0 && progressStacks.size === 0 && !openDropdown) return;
     repositionRaf = window.requestAnimationFrame(runReposition);
   }
 
   /* ---------------------------------------------------------------- */
-  /* Lazy Probing                                                      */
+  /* Lazy Probing (bounded cache with TTL)                             */
   /* ---------------------------------------------------------------- */
+  function getProbeCache(url) {
+    if (!url) return null;
+    const entry = probeCache.get(url);
+    if (!entry) return null;
+    if (!entry.at || Date.now() - entry.at > PROBE_CACHE_TTL_MS) {
+      probeCache.delete(url);
+      return null;
+    }
+    // Refresh recency for LRU eviction
+    probeCache.delete(url);
+    probeCache.set(url, entry);
+    return entry;
+  }
+
+  function setProbeCache(url, result) {
+    if (!url || !result) return;
+    const now = Date.now();
+    // Evict expired entries first
+    for (const [k, v] of probeCache.entries()) {
+      if (!v || !v.at || now - v.at > PROBE_CACHE_TTL_MS) {
+        probeCache.delete(k);
+      }
+    }
+    if (probeCache.has(url)) {
+      probeCache.delete(url);
+    }
+    while (probeCache.size >= MAX_PROBE_CACHE) {
+      const oldestKey = probeCache.keys().next().value;
+      if (oldestKey === undefined) break;
+      probeCache.delete(oldestKey);
+    }
+    probeCache.set(url, result);
+  }
+
   function getProbeStateObj(mediaId) {
     if (mediaId === HEADLESS_ID) return headlessProbeState;
     const entry = trackedMedia.get(mediaId);
@@ -1999,7 +2239,7 @@
     if (force) {
       probeCache.delete(resolved.url);
     } else {
-      const cached = probeCache.get(resolved.url);
+      const cached = getProbeCache(resolved.url);
       if (cached) {
         stateObj.loading = false;
         stateObj.url = resolved.url;
@@ -2085,9 +2325,9 @@
     };
 
     if (result.ok && resolvedUrl) {
-      probeCache.set(resolvedUrl, result);
+      setProbeCache(resolvedUrl, result);
       if (meta && meta.url && meta.url !== resolvedUrl) {
-        probeCache.set(meta.url, result);
+        setProbeCache(meta.url, result);
       }
     }
 
@@ -2117,8 +2357,13 @@
     if (prevMediaId === HEADLESS_ID) {
       updateHeadlessDock();
     } else {
-      updateIconVisibility(prevMediaId);
+      const entry = trackedMedia.get(prevMediaId);
+      if (entry && entry.btnEl) {
+        entry.btnEl.classList.remove("rt-open");
+      }
+      scheduleReposition();
     }
+    maybeSuspendIdleUiListeners();
   }
 
   function toggleDropdown(mediaId, anchorEl) {
@@ -2173,8 +2418,8 @@
         const active = String(item.value) === currentValue;
         b.classList.toggle("rt-active", active);
         b.setAttribute("aria-pressed", String(active));
-        b.addEventListener("click", () => {
-          if (b.disabled) return;
+        b.addEventListener("click", (e) => {
+          if (!e.isTrusted || b.disabled) return;
           currentValue = String(item.value);
           currentLabel = item.fullLabel || item.label;
           wrap.querySelectorAll("button").forEach((el) => {
@@ -2468,13 +2713,23 @@
     };
 
     for (const [k, b] of Object.entries(tabBtns)) {
-      b.addEventListener("click", () => setActiveTab(k, true));
+      b.addEventListener("click", (e) => {
+        if (!e.isTrusted) return;
+        setActiveTab(k, true);
+      });
     }
 
-    closeBtn.addEventListener("click", closeDropdown);
-    reprobeBtn.addEventListener("click", () => requestProbeForMedia(mediaId, true));
+    closeBtn.addEventListener("click", (e) => {
+      if (!e.isTrusted) return;
+      closeDropdown();
+    });
+    reprobeBtn.addEventListener("click", (e) => {
+      if (!e.isTrusted) return;
+      requestProbeForMedia(mediaId, true);
+    });
 
-    streamSelect.addEventListener("change", () => {
+    streamSelect.addEventListener("change", (e) => {
+      if (!e.isTrusted) return;
       const val = streamSelect.value || null;
       if (mediaId === HEADLESS_ID) {
         headlessSelectedStreamUrl = val;
@@ -2489,11 +2744,21 @@
       requestProbeForMedia(mediaId, false);
     });
 
-    downloadVideoBtn.addEventListener("click", () => startDownloadFromDropdown("video"));
-    downloadAudioBtn.addEventListener("click", () => startDownloadFromDropdown("audio"));
-    downloadSubBtn.addEventListener("click", () => startDownloadFromDropdown("subs"));
+    downloadVideoBtn.addEventListener("click", (e) => {
+      if (!e.isTrusted) return;
+      startDownloadFromDropdown("video");
+    });
+    downloadAudioBtn.addEventListener("click", (e) => {
+      if (!e.isTrusted) return;
+      startDownloadFromDropdown("audio");
+    });
+    downloadSubBtn.addEventListener("click", (e) => {
+      if (!e.isTrusted) return;
+      startDownloadFromDropdown("subs");
+    });
 
-    hideSiteBtn.addEventListener("click", async () => {
+    hideSiteBtn.addEventListener("click", async (e) => {
+      if (!e.isTrusted) return;
       const host = getEffectiveHostname();
       closeDropdown();
       if (host) {
@@ -2501,7 +2766,8 @@
       }
     });
 
-    settingsBtn.addEventListener("click", () => {
+    settingsBtn.addEventListener("click", (e) => {
+      if (!e.isTrusted) return;
       sendRuntimeMessage({ cmd: "open_options" });
     });
 
@@ -2512,7 +2778,9 @@
     if (mediaId === HEADLESS_ID) {
       updateHeadlessDock();
     } else {
-      updateIconVisibility(mediaId);
+      const entry = trackedMedia.get(mediaId);
+      if (entry && entry.btnEl) entry.btnEl.classList.add("rt-open");
+      scheduleReposition();
     }
 
     positionOpenDropdown();
@@ -2872,6 +3140,7 @@
     } else if (stack) {
       positionProgressStack(mediaId);
     }
+    maybeSuspendIdleUiListeners();
   }
 
   function scheduleJobAutoDismiss(job, delayMs) {
@@ -2892,7 +3161,9 @@
   }
 
   function upsertJobProgressCard(init) {
-    if (!isActive || !progressLayer) return null;
+    if (!isActive) return null;
+    ensureUiMounted();
+    if (!progressLayer) return null;
     const mediaId = init.mediaId || HEADLESS_ID;
     let job = activeJobs.get(init.jobId);
 
@@ -2986,6 +3257,7 @@
       });
 
       actionBtn.addEventListener("click", (e) => {
+        if (!e.isTrusted) return;
         e.stopPropagation();
         if (job.status === "running") {
           job.refs.stageEl.textContent = "STOPPING…";
@@ -3087,6 +3359,7 @@
         link.type = "button";
         link.textContent = "⚙ Settings";
         link.addEventListener("click", (e) => {
+          if (!e.isTrusted) return;
           e.stopPropagation();
           sendRuntimeMessage({ cmd: "open_options" });
         });
@@ -3144,8 +3417,9 @@
     if (!isActive) return;
     const el = e.target;
     if (!(el instanceof HTMLMediaElement)) return;
-    if (el.__rtHiddenKey && headlessSources.has(el.__rtHiddenKey)) {
-      const hs = headlessSources.get(el.__rtHiddenKey);
+    const hiddenKey = hiddenElementToKey.get(el);
+    if (hiddenKey && headlessSources.has(hiddenKey)) {
+      const hs = headlessSources.get(hiddenKey);
       hs.playing = false;
       updateHeadlessDock();
     }
@@ -3165,32 +3439,88 @@
     }
   }
 
-  function onWindowMessage(e) {
-    if (!isActive) return;
-    if (e.source !== window || !e.data || e.data.__retrotube !== true) return;
-    if (e.data.type !== "detached_media") return;
+  function handleDetachedMediaPayload(data) {
+    if (!data || typeof data !== "object") return;
+    if (data.__retrotube !== true || data.type !== "detached_media") return;
 
-    const id = String(e.data.id || "detached");
+    if (typeof data.id !== "string") return;
+    const id = data.id.trim();
+    if (!id || id.length > 64) return;
+
+    if (typeof data.event !== "string") return;
+    const evt = data.event;
+    if (evt !== "play" && evt !== "pause" && evt !== "ended") return;
+
+    if (typeof data.tagName !== "string") return;
+    const tagName = data.tagName.trim().toLowerCase();
+    if (tagName !== "audio" && tagName !== "video") return;
+
+    let src = "";
+    if (data.src !== undefined && data.src !== null && data.src !== "") {
+      if (typeof data.src !== "string" || data.src.length > 4096) return;
+      const trimmedSrc = data.src.trim();
+      if (trimmedSrc !== "") {
+        if (!isHttpUrl(trimmedSrc)) return;
+        const abs = toAbsoluteHttpUrl(trimmedSrc);
+        if (!abs) return;
+        src = abs;
+      }
+    }
+
+    let duration = null;
+    if (data.duration !== undefined && data.duration !== null) {
+      if (
+        typeof data.duration !== "number" ||
+        !Number.isFinite(data.duration) ||
+        data.duration < 0
+      ) {
+        return;
+      }
+      duration = data.duration;
+    }
+
     const prev = headlessSources.get(id);
-    const src = toAbsoluteHttpUrl(e.data.src) || (prev ? prev.url : "");
-    const playing = e.data.event === "play";
+    // Ignore pause/ended for unknown IDs so stale/spoofed messages never mount UI.
+    if (evt !== "play" && !prev) return;
 
-    headlessSources.set(id, {
+    const resolvedSrc = src || (prev ? prev.url : "");
+    const resolvedDuration = duration !== null ? duration : (prev ? prev.duration : null);
+    const playing = evt === "play";
+
+    // Strictly state/UI updates only — detached_media NEVER auto-triggers
+    // probe_media or start_media_download without an explicit trusted click.
+    setHeadlessSource(id, {
       id,
       kind: "detached",
-      tagName: e.data.tagName || "audio",
-      url: src,
-      duration: e.data.duration ?? (prev ? prev.duration : null),
+      tagName,
+      url: resolvedSrc,
+      duration: resolvedDuration,
       playing,
       lastSeen: Date.now(),
     });
-    if (e.data.event === "play") {
+
+    if (playing) {
+      ensureUiMounted();
       syncHeadlessTrackState();
     }
-    updateHeadlessDock();
-    if (openDropdown && openDropdown.mediaId === HEADLESS_ID) {
-      refreshDropdownDynamicLists();
+    if (uiMounted) {
+      updateHeadlessDock();
+      if (openDropdown && openDropdown.mediaId === HEADLESS_ID) {
+        refreshDropdownDynamicLists();
+      }
     }
+  }
+
+  function onWindowMessage(e) {
+    if (!isActive) return;
+    if (e.source !== window) return;
+    if (location.origin !== "null" && e.origin !== location.origin) return;
+    handleDetachedMediaPayload(e.data);
+  }
+
+  function onDetachedCustomEvent(e) {
+    if (!isActive || location.origin !== "null") return;
+    handleDetachedMediaPayload(e && e.detail);
   }
 
   function onPointerMove(e) {
@@ -3203,10 +3533,10 @@
 
   function onDocClickOutside(e) {
     if (!openDropdown) return;
-    // Clicks inside our shadow host are stopped on the dropdown / buttons,
-    // so any click reaching document (whose composedPath doesn't hit hostEl) closes it.
+    // With a closed Shadow DOM, events originating inside the shadow tree are
+    // retargeted to hostEl (and composedPath includes hostEl).
     const path = typeof e.composedPath === "function" ? e.composedPath() : [];
-    if (hostEl && path.includes(hostEl)) return;
+    if (hostEl && (e.target === hostEl || path.includes(hostEl))) return;
     closeDropdown();
   }
 
@@ -3216,24 +3546,52 @@
     }
   }
 
-  function attachGlobalListeners() {
+  function attachDiscoveryListeners() {
+    if (discoveryListenersAttached) return;
+    discoveryListenersAttached = true;
     document.addEventListener("play", onDocPlay, true);
     document.addEventListener("playing", onDocPlay, true);
     document.addEventListener("pause", onDocPauseOrEnded, true);
     document.addEventListener("ended", onDocPauseOrEnded, true);
     document.addEventListener("loadedmetadata", onDocLoadedMetadata, true);
     document.addEventListener("emptied", onDocEmptied, true);
+    window.addEventListener("message", onWindowMessage);
+    if (location.origin === "null") {
+      document.addEventListener(DETACHED_EVENT_NAME, onDetachedCustomEvent);
+    }
+  }
+
+  function detachDiscoveryListeners() {
+    if (!discoveryListenersAttached) return;
+    discoveryListenersAttached = false;
+    document.removeEventListener("play", onDocPlay, true);
+    document.removeEventListener("playing", onDocPlay, true);
+    document.removeEventListener("pause", onDocPauseOrEnded, true);
+    document.removeEventListener("ended", onDocPauseOrEnded, true);
+    document.removeEventListener("loadedmetadata", onDocLoadedMetadata, true);
+    document.removeEventListener("emptied", onDocEmptied, true);
+    window.removeEventListener("message", onWindowMessage);
+    document.removeEventListener(DETACHED_EVENT_NAME, onDetachedCustomEvent);
+  }
+
+  function attachHeavyUiListeners() {
+    if (heavyListenersAttached) return;
+    heavyListenersAttached = true;
     document.addEventListener("pointermove", onPointerMove, { passive: true });
     document.addEventListener("mousedown", onDocClickOutside, true);
     document.addEventListener("keydown", onKeyDown, true);
     document.addEventListener("fullscreenchange", reparentOverlayHost, true);
     document.addEventListener("webkitfullscreenchange", reparentOverlayHost, true);
-    window.addEventListener("message", onWindowMessage);
     window.addEventListener("scroll", scheduleReposition, { passive: true, capture: true });
     window.addEventListener("resize", scheduleReposition, { passive: true });
 
     if (typeof ResizeObserver !== "undefined") {
       resizeObserver = new ResizeObserver(() => scheduleReposition());
+      for (const entry of trackedMedia.values()) {
+        if (entry.el && entry.el.isConnected) {
+          try { resizeObserver.observe(entry.el); } catch (_) {}
+        }
+      }
     }
     if (typeof IntersectionObserver !== "undefined") {
       intersectionObserver = new IntersectionObserver(
@@ -3249,11 +3607,18 @@
         },
         { threshold: [0, 0.1] }
       );
+      for (const entry of trackedMedia.values()) {
+        if (entry.el && entry.el.isConnected) {
+          try { intersectionObserver.observe(entry.el); } catch (_) {}
+        }
+      }
     }
 
     cleanupTimer = setInterval(() => {
       if (!isActive) return;
       let changed = false;
+      let headlessChanged = false;
+
       for (const [mediaId, entry] of trackedMedia.entries()) {
         if (!entry.el || !entry.el.isConnected) {
           if (entry.btnEl) entry.btnEl.remove();
@@ -3262,23 +3627,26 @@
           changed = true;
         }
       }
+      for (const [key, hs] of headlessSources.entries()) {
+        if (hs.kind === "hidden_dom" && (!hs.el || !hs.el.isConnected)) {
+          headlessSources.delete(key);
+          headlessChanged = true;
+        }
+      }
+      if (headlessChanged) updateHeadlessDock();
       if (changed) scheduleReposition();
+      maybeSuspendIdleUiListeners();
     }, 3000);
   }
 
-  function detachGlobalListeners() {
-    document.removeEventListener("play", onDocPlay, true);
-    document.removeEventListener("playing", onDocPlay, true);
-    document.removeEventListener("pause", onDocPauseOrEnded, true);
-    document.removeEventListener("ended", onDocPauseOrEnded, true);
-    document.removeEventListener("loadedmetadata", onDocLoadedMetadata, true);
-    document.removeEventListener("emptied", onDocEmptied, true);
+  function suspendIdleUiListeners() {
+    if (!heavyListenersAttached) return;
+    heavyListenersAttached = false;
     document.removeEventListener("pointermove", onPointerMove);
     document.removeEventListener("mousedown", onDocClickOutside, true);
     document.removeEventListener("keydown", onKeyDown, true);
     document.removeEventListener("fullscreenchange", reparentOverlayHost, true);
     document.removeEventListener("webkitfullscreenchange", reparentOverlayHost, true);
-    window.removeEventListener("message", onWindowMessage);
     window.removeEventListener("scroll", scheduleReposition, true);
     window.removeEventListener("resize", scheduleReposition);
 
@@ -3300,15 +3668,39 @@
     }
   }
 
-  /* ---------------------------------------------------------------- */
-  /* Lifecycle: Activate / Deactivate                                  */
-  /* ---------------------------------------------------------------- */
-  async function activateOverlay() {
-    if (isActive) return;
-    isActive = true;
-    mountShadowUi();
-    attachGlobalListeners();
-    scanExistingMedia();
+  function hasActiveUiWork() {
+    return (
+      trackedMedia.size > 0 ||
+      headlessSources.size > 0 ||
+      activeJobs.size > 0 ||
+      !!openDropdown ||
+      hasHeadlessMedia()
+    );
+  }
+
+  function maybeSuspendIdleUiListeners() {
+    if (heavyListenersAttached && !hasActiveUiWork()) {
+      suspendIdleUiListeners();
+    }
+  }
+
+  function ensureUiMounted() {
+    if (!isActive) return false;
+    if (!uiMounted || !hostEl || !hostEl.isConnected) {
+      mountShadowUi();
+    }
+    if (!heavyListenersAttached) {
+      attachHeavyUiListeners();
+    }
+    if (!frameMediaHydrated) {
+      hydrateFrameMediaOnce();
+    }
+    return uiMounted;
+  }
+
+  async function hydrateFrameMediaOnce() {
+    if (frameMediaHydrated || !isActive) return;
+    frameMediaHydrated = true;
 
     const frameState = await sendRuntimeMessage({ cmd: "get_frame_media" });
     if (!isActive) return;
@@ -3324,15 +3716,43 @@
       if (Array.isArray(frameState.streams)) {
         sniffedStreams = frameState.streams;
       }
-      updateHeadlessDock();
-      restoreActiveJobsFromFrame(frameState.activeJobs);
+      const hasJobs =
+        frameState.activeJobs &&
+        (Array.isArray(frameState.activeJobs)
+          ? frameState.activeJobs.length > 0
+          : Object.keys(frameState.activeJobs).length > 0);
+      if (hasJobs || hasHeadlessMedia()) {
+        ensureUiMounted();
+      }
+      if (uiMounted) {
+        updateHeadlessDock();
+        restoreActiveJobsFromFrame(frameState.activeJobs);
+        if (openDropdown) refreshDropdownDynamicLists();
+      }
+    }
+  }
+
+  /* ---------------------------------------------------------------- */
+  /* Lifecycle: Activate / Deactivate                                  */
+  /* ---------------------------------------------------------------- */
+  function activateOverlay() {
+    if (isActive) return;
+    isActive = true;
+    attachDiscoveryListeners();
+
+    // Zero Shadow DOM / timer / observer / IPC overhead on pages with no media.
+    if (document.querySelector("video, audio")) {
+      scanExistingMedia();
+      hydrateFrameMediaOnce();
     }
   }
 
   function deactivateOverlay() {
     if (!isActive) return;
     isActive = false;
-    detachGlobalListeners();
+    frameMediaHydrated = false;
+    detachDiscoveryListeners();
+    suspendIdleUiListeners();
     teardownShadowUi();
     trackedMedia.clear();
     headlessSources.clear();
@@ -3347,12 +3767,20 @@
       if (!isActive) {
         activateOverlay();
       } else {
-        applyThemeToUi();
-        updateHeadlessDock();
-        if (settings.visibilityMode === "hover") {
+        if (uiMounted) {
+          applyThemeToUi();
+        }
+        if (hasHeadlessMedia()) {
+          ensureUiMounted();
+        }
+        if (uiMounted) {
+          updateHeadlessDock();
+        }
+        if (settings.visibilityMode === "hover" && document.querySelector("video, audio")) {
           scanExistingMedia();
         }
         scheduleReposition();
+        maybeSuspendIdleUiListeners();
       }
     } else if (isActive) {
       deactivateOverlay();
@@ -3368,9 +3796,14 @@
     if (msg.event === "sniffed_media") {
       sniffedStreams = Array.isArray(msg.streams) ? msg.streams : [];
       if (isActive) {
-        updateHeadlessDock();
-        if (openDropdown) {
-          refreshDropdownDynamicLists();
+        if (sniffedStreams.length > 0 && hasHeadlessMedia()) {
+          ensureUiMounted();
+        }
+        if (uiMounted) {
+          updateHeadlessDock();
+          if (openDropdown) {
+            refreshDropdownDynamicLists();
+          }
         }
       }
       return;
@@ -3385,6 +3818,7 @@
 
     if (msg.event === "job_update") {
       if (isActive) {
+        ensureUiMounted();
         handleJobUpdate(msg);
       }
       return;
