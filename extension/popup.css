@@ -372,11 +372,76 @@ body.light-theme .theme-ico-dark { display: none; }
   line-height: 1.55;
 }
 
-.playlist-entry-list {
-  max-height: 146px;
-  overflow-y: auto;
+.playlist-list-box {
   border-radius: var(--radius-control);
   border: 1px solid var(--border);
+  background: var(--bg-well);
+  overflow: hidden;
+  box-shadow: var(--well-inset);
+}
+
+.playlist-list-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 9px;
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--border);
+  box-shadow: var(--bezel-highlight);
+}
+
+.playlist-select-all {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  user-select: none;
+  color: var(--ink-muted);
+  transition: color 140ms var(--ease-snappy);
+}
+.playlist-select-all:hover:not(.is-locked) {
+  color: var(--ink);
+}
+.playlist-select-all:hover:not(.is-locked) .entry-checkbox:not(:disabled) {
+  border-color: var(--accent-cyan);
+}
+.playlist-select-all.is-locked {
+  cursor: default;
+  opacity: 0.65;
+}
+
+.playlist-select-all-text {
+  font-size: var(--text-sm);
+  font-weight: 600;
+  line-height: 1;
+}
+
+.playlist-select-badge {
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-well);
+  color: var(--ink-muted);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.3;
+  flex: none;
+  transition: color 140ms var(--ease-snappy),
+              border-color 140ms var(--ease-snappy),
+              background-color 140ms var(--ease-snappy),
+              box-shadow 140ms var(--ease-snappy);
+}
+.playlist-select-badge.has-selection {
+  border-color: var(--accent-cyan);
+  background: var(--accent-cyan-soft);
+  color: var(--accent-cyan);
+  box-shadow: 0 0 8px var(--accent-cyan-glow);
+}
+
+.playlist-entry-list {
+  max-height: 164px;
+  overflow-y: auto;
   background: var(--bg-well);
 }
 
@@ -387,10 +452,85 @@ body.light-theme .theme-ico-dark { display: none; }
   padding: 6px 9px;
   border-bottom: 1px solid var(--border);
   font-size: var(--text-sm);
+  cursor: pointer;
+  user-select: none;
   transition: background-color 140ms var(--ease-snappy);
 }
 .playlist-entry:last-child {
   border-bottom: none;
+}
+.playlist-entry:hover:not(.entry-locked) {
+  background: var(--bg-surface-hover);
+}
+.playlist-entry.entry-locked {
+  cursor: default;
+}
+.playlist-entry.entry-unselected .entry-index,
+.playlist-entry.entry-unselected .entry-title,
+.playlist-entry.entry-unselected .entry-duration {
+  opacity: 0.48;
+}
+.playlist-entry.entry-unselected .entry-title {
+  color: var(--ink-muted);
+}
+
+.entry-checkbox {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  flex: none;
+  border-radius: 4px;
+  border: 1.5px solid var(--border-strong);
+  background: var(--bg-deep);
+  box-shadow: var(--well-inset);
+  cursor: pointer;
+  position: relative;
+  transition: border-color 140ms var(--ease-snappy),
+              background-color 140ms var(--ease-snappy),
+              box-shadow 140ms var(--ease-snappy);
+}
+.entry-checkbox:hover:not(:disabled) {
+  border-color: var(--accent-cyan);
+}
+.entry-checkbox:checked,
+.entry-checkbox:indeterminate {
+  border-color: var(--accent-cyan);
+  background: var(--accent-cyan);
+  box-shadow: 0 0 8px var(--accent-cyan-glow);
+}
+.entry-checkbox:checked::after {
+  content: "";
+  position: absolute;
+  left: 4px;
+  top: 1px;
+  width: 4px;
+  height: 8px;
+  border: solid #090b16;
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+}
+body.light-theme .entry-checkbox:checked::after {
+  border-color: #ffffff;
+}
+.entry-checkbox:indeterminate::after {
+  content: "";
+  position: absolute;
+  left: 2px;
+  top: 5px;
+  width: 8px;
+  height: 2px;
+  border: none;
+  border-radius: 1px;
+  background: #090b16;
+}
+body.light-theme .entry-checkbox:indeterminate::after {
+  background: #ffffff;
+}
+.entry-checkbox:disabled {
+  cursor: not-allowed;
+  opacity: 0.65;
 }
 
 .playlist-entry .entry-index {

@@ -50,6 +50,7 @@ const EXTENSION_ONLY_CMDS = new Set([
   "download_audio",
   "download_subtitle",
   "probe_playlist",
+  "set_playlist_selection",
   "start_playlist",
   "stop_playlist",
   "cancel_job",
@@ -881,7 +882,10 @@ let state = {
     url: null,
     info: null,
     entries: [],
+    selectedIndices: [],
+    queuePos: -1,
     currentIndex: -1,
+    completedIndices: [],
     completedCount: 0,
     cooldownSeconds: 5,
     downloadType: "video",
@@ -1048,6 +1052,20 @@ async function restoreState() {
       } = saved[STATE_STORAGE_KEY];
       if (!restored.playlist) {
         restored.playlist = { ...state.playlist };
+      } else {
+        restored.playlist = {
+          ...state.playlist,
+          ...restored.playlist,
+          selectedIndices: Array.isArray(restored.playlist.selectedIndices)
+            ? restored.playlist.selectedIndices
+            : [],
+          completedIndices: Array.isArray(restored.playlist.completedIndices)
+            ? restored.playlist.completedIndices
+            : [],
+          queuePos: typeof restored.playlist.queuePos === "number"
+            ? restored.playlist.queuePos
+            : (typeof restored.playlist.currentIndex === "number" ? restored.playlist.currentIndex : -1),
+        };
       }
       if (!restored.activeJobs || typeof restored.activeJobs !== "object") {
         restored.activeJobs = {};
@@ -1105,9 +1123,20 @@ function resetPlaylistState() {
   state.playlist.url = null;
   state.playlist.info = null;
   state.playlist.entries = [];
+  state.playlist.selectedIndices = [];
+  state.playlist.queuePos = -1;
   state.playlist.currentIndex = -1;
+  state.playlist.completedIndices = [];
   state.playlist.completedCount = 0;
   state.playlist.status = "idle";
+}
+
+function getPlaylistQueue(pl) {
+  if (!pl || !Array.isArray(pl.entries) || pl.entries.length === 0) return [];
+  if (Array.isArray(pl.selectedIndices) && pl.selectedIndices.length > 0) {
+    return RTSettings.normalizePlaylistSelection(pl.selectedIndices, pl.entries.length);
+  }
+  return RTSettings.normalizePlaylistSelection(null, pl.entries.length);
 }
 
 async function advancePlaylistQueue() {
@@ -1115,16 +1144,19 @@ async function advancePlaylistQueue() {
   const pl = state.playlist;
   if (pl.status !== "running") return;
 
-  const nextIndex = pl.currentIndex + 1;
-  if (nextIndex >= pl.entries.length) {
+  const queue = getPlaylistQueue(pl);
+  const nextQueuePos = (typeof pl.queuePos === "number" ? pl.queuePos : -1) + 1;
+  if (nextQueuePos >= queue.length) {
     finishPlaylist();
     return;
   }
 
-  pl.currentIndex = nextIndex;
-  const entry = pl.entries[pl.currentIndex];
+  pl.queuePos = nextQueuePos;
+  const entryIndex = queue[nextQueuePos];
+  pl.currentIndex = entryIndex;
+  const entry = pl.entries[entryIndex];
   if (!entry || !RTSettings.isValidHttpUrl(entry.url)) {
-    pushLog(`Skipping playlist item [${pl.currentIndex + 1}/${pl.entries.length}]: invalid URL`);
+    pushLog(`Skipping playlist item [${nextQueuePos + 1}/${queue.length}]: invalid URL`);
     persistState();
     advancePlaylistQueue();
     return;
@@ -1169,13 +1201,15 @@ async function advancePlaylistQueue() {
     titleHint: entry.title,
   });
 
-  pushLog(`Playlist [${pl.currentIndex + 1}/${pl.entries.length}]: "${entry.title}"`);
+  pushLog(`Playlist [${nextQueuePos + 1}/${queue.length}]: "${entry.title}"`);
   sendToNative(payload);
 
   broadcast("playlist_progress", {
     currentIndex: pl.currentIndex,
     completedCount: pl.completedCount,
-    totalCount: pl.entries.length,
+    completedIndices: pl.completedIndices,
+    selectedIndices: queue,
+    totalCount: queue.length,
     currentTitle: entry.title,
     status: "downloading",
   });
@@ -1184,10 +1218,11 @@ async function advancePlaylistQueue() {
 
 function finishPlaylist() {
   const pl = state.playlist;
-  pushLog(`Playlist done: ${pl.completedCount}/${pl.entries.length} videos downloaded.`);
+  const totalCount = getPlaylistQueue(pl).length;
+  pushLog(`Playlist done: ${pl.completedCount}/${totalCount} videos downloaded.`);
   broadcast("playlist_finished", {
     completedCount: pl.completedCount,
-    totalCount: pl.entries.length,
+    totalCount,
     status: "finished",
   });
   state.currentJobId = null;
@@ -1417,12 +1452,23 @@ function handleNativeMessage(msg) {
 
     if (state.playlist.status === "running" && state.currentJobId === msg.id) {
       state.playlist.completedCount++;
+      if (
+        typeof state.playlist.currentIndex === "number" &&
+        state.playlist.currentIndex >= 0 &&
+        !state.playlist.completedIndices.includes(state.playlist.currentIndex)
+      ) {
+        state.playlist.completedIndices.push(state.playlist.currentIndex);
+      }
+      const queue = getPlaylistQueue(state.playlist);
+      state.playlist.currentIndex = -1;
       state.currentJobId = null;
       persistState();
       broadcast("playlist_progress", {
-        currentIndex: state.playlist.currentIndex,
+        currentIndex: -1,
         completedCount: state.playlist.completedCount,
-        totalCount: state.playlist.entries.length,
+        completedIndices: state.playlist.completedIndices,
+        selectedIndices: queue,
+        totalCount: queue.length,
         status: "cooldown",
       });
       const delayMin = Math.max(0, state.playlist.cooldownSeconds) / 60;
@@ -1451,11 +1497,12 @@ function handleNativeMessage(msg) {
     });
 
     if (state.playlist.status === "running" && state.currentJobId === msg.id) {
+      const totalCount = getPlaylistQueue(state.playlist).length;
       state.playlist.status = "stopped";
       state.currentJobId = null;
       broadcast("playlist_finished", {
         completedCount: state.playlist.completedCount,
-        totalCount: state.playlist.entries.length,
+        totalCount,
         status: "stopped",
       });
       resetPlaylistState();
@@ -1521,8 +1568,18 @@ function handleNativeMessage(msg) {
 
       if (state.playlist.status === "running" && state.currentJobId === msg.id) {
         pushLog("Skipping playlist item due to error, continuing...");
+        const queue = getPlaylistQueue(state.playlist);
+        state.playlist.currentIndex = -1;
         state.currentJobId = null;
         persistState();
+        broadcast("playlist_progress", {
+          currentIndex: -1,
+          completedCount: state.playlist.completedCount,
+          completedIndices: state.playlist.completedIndices,
+          selectedIndices: queue,
+          totalCount: queue.length,
+          status: "cooldown",
+        });
         const delayMin = Math.max(0, state.playlist.cooldownSeconds) / 60;
         chrome.alarms.create(PLAYLIST_COOLDOWN_ALARM, { delayInMinutes: delayMin });
       } else {
@@ -1547,8 +1604,10 @@ function handleNativeMessage(msg) {
           },
           entries: msg.entries || [],
         });
+        setPageCacheField(cacheKey, "playlistSelection", null);
       } else {
         setPageCacheField(cacheKey, "playlist", { is_playlist: false });
+        setPageCacheField(cacheKey, "playlistSelection", null);
       }
     }
     if (isPlaylist && state.playlist.status !== "running") {
@@ -1558,6 +1617,10 @@ function handleNativeMessage(msg) {
         video_count: msg.entry_count || msg.video_count,
       };
       state.playlist.entries = msg.entries || [];
+      state.playlist.selectedIndices = [];
+      state.playlist.completedIndices = [];
+      state.playlist.queuePos = -1;
+      state.playlist.currentIndex = -1;
       state.playlist.url = probeMeta ? probeMeta.url : state.currentUrl;
       pushLog(`Got playlist info: "${msg.title || "untitled"}" — ${state.playlist.entries.length} videos`);
     }
@@ -1683,6 +1746,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         state.result = null;
         state.playlist.info = null;
         state.playlist.entries = [];
+        state.playlist.selectedIndices = [];
+        state.playlist.completedIndices = [];
+        state.playlist.queuePos = -1;
+        state.playlist.currentIndex = -1;
         state.playlist.url = null;
         persistState();
 
@@ -1842,6 +1909,31 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       return true;
     }
 
+    case "set_playlist_selection": {
+      if (msg.url != null && !RTSettings.isValidHttpUrl(msg.url)) {
+        sendResponse({ ok: false, error: "Invalid URL." });
+        return false;
+      }
+      Promise.all([stateReady, settingsReady]).then(() => {
+        const cacheKey = msg.url
+          ? RTSettings.normalizeCacheUrl(msg.url)
+          : RTSettings.normalizeCacheUrl(state.currentUrl);
+        const cachedPl = cacheKey && pageCache && pageCache[cacheKey]?.playlist;
+        if (!cacheKey || !cachedPl || !cachedPl.is_playlist || !Array.isArray(cachedPl.entries)) {
+          sendResponse({ ok: false });
+          return;
+        }
+        const total = cachedPl.entries.length;
+        const normalized = msg.selectedIndices === null || msg.selectedIndices === undefined
+          ? null
+          : RTSettings.normalizePlaylistSelection(msg.selectedIndices, total);
+        const toStore = normalized && normalized.length === total ? null : normalized;
+        setPageCacheField(cacheKey, "playlistSelection", toStore);
+        sendResponse({ ok: true });
+      });
+      return true;
+    }
+
     case "start_playlist": {
       if (msg.url != null && !RTSettings.isValidHttpUrl(msg.url)) {
         sendResponse({ ok: false, error: "Invalid URL." });
@@ -1857,13 +1949,42 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           state.playlist.info = cachedPl.info || null;
           state.playlist.entries = cachedPl.entries;
         }
+
+        const totalEntries = Array.isArray(state.playlist.entries) ? state.playlist.entries.length : 0;
+        if (totalEntries === 0) {
+          sendResponse({ ok: false, error: "No playlist entries available." });
+          return;
+        }
+
+        const selectedIndices = Array.isArray(msg.selectedIndices)
+          ? RTSettings.normalizePlaylistSelection(msg.selectedIndices, totalEntries)
+          : RTSettings.normalizePlaylistSelection(null, totalEntries);
+
+        if (selectedIndices.length === 0) {
+          sendResponse({ ok: false, error: "Select at least one video to download." });
+          return;
+        }
+
+        if (cacheKey && cachedPl && cachedPl.is_playlist) {
+          setPageCacheField(
+            cacheKey,
+            "playlistSelection",
+            selectedIndices.length === totalEntries ? null : selectedIndices
+          );
+        }
+
         state.playlist.status = "running";
+        state.playlist.selectedIndices = selectedIndices;
+        state.playlist.queuePos = -1;
         state.playlist.currentIndex = -1;
+        state.playlist.completedIndices = [];
         state.playlist.completedCount = 0;
         state.playlist.downloadType = msg.downloadType || "video";
         state.playlist.downloadOpts = msg.downloadOpts || {};
         state.playlist.cooldownSeconds = msg.cooldownSeconds != null ? msg.cooldownSeconds : 5;
-        pushLog(`Starting playlist download (${state.playlist.entries.length} videos, cooldown ${state.playlist.cooldownSeconds}s)`);
+        pushLog(
+          `Starting playlist download (${selectedIndices.length}/${totalEntries} videos, cooldown ${state.playlist.cooldownSeconds}s)`
+        );
         advancePlaylistQueue();
         sendResponse({ ok: true });
       });
@@ -1871,6 +1992,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     }
 
     case "stop_playlist": {
+      const totalCount = getPlaylistQueue(state.playlist).length;
       if (state.currentJobId) {
         sendToNative({ action: "cancel_job", id: uid(), job_id: state.currentJobId });
         removeActiveJob(state.currentJobId);
@@ -1881,7 +2003,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       pushLog("Playlist download stopped by user.");
       broadcast("playlist_finished", {
         completedCount: state.playlist.completedCount,
-        totalCount: state.playlist.entries.length,
+        totalCount,
         status: "stopped",
       });
       resetPlaylistState();

@@ -14,6 +14,7 @@ const {
   normalizeCacheUrl,
   isValidHttpUrl,
   isLikelyPlaylistUrl,
+  normalizePlaylistSelection,
 } = globalThis.RetroTubeSettings;
 
 const $ = (sel) => document.querySelector(sel);
@@ -63,6 +64,11 @@ const els = {
   playlistInfo: $("#playlistInfo"),
   playlistTitle: $("#playlistTitle"),
   playlistMeta: $("#playlistMeta"),
+  playlistListBox: $("#playlistListBox"),
+  playlistSelectBar: $("#playlistSelectBar"),
+  playlistSelectAllLabel: $("#playlistSelectAllLabel"),
+  playlistSelectAllCheckbox: $("#playlistSelectAllCheckbox"),
+  playlistSelectCount: $("#playlistSelectCount"),
   playlistEntryList: $("#playlistEntryList"),
   playlistNone: $("#playlistNone"),
   playlistTypeGroup: $("#playlistTypeGroup"),
@@ -79,6 +85,7 @@ const els = {
   playlistSubLang: $("#playlistSubLang"),
   playlistSubFormatGroup: $("#playlistSubFormatGroup"),
   downloadPlaylistBtn: $("#downloadPlaylistBtn"),
+  downloadPlaylistLabel: $("#downloadPlaylistLabel"),
   stopPlaylistBtn: $("#stopPlaylistBtn"),
 
   // Jobs & progress
@@ -144,11 +151,16 @@ let playlistState = {
   detected: false,
   info: null,
   entries: [],
+  selectedIndices: new Set(),
+  completedIndices: new Set(),
+  lastToggledIndex: null,
   renderedCount: 0,
   running: false,
   currentIndex: -1,
   completedCount: 0,
 };
+
+let lastPlaylistClickShiftKey = false;
 
 /* ------------------------------------------------------------------ */
 /* Reusable Segmented & Chip Group Helpers                             */
@@ -277,13 +289,17 @@ function resetProbeDisplay() {
   playlistState.detected = false;
   playlistState.info = null;
   playlistState.entries = [];
+  playlistState.selectedIndices.clear();
+  playlistState.completedIndices.clear();
+  playlistState.lastToggledIndex = null;
   playlistState.renderedCount = 0;
   els.playlistDot.classList.add("hidden");
   els.playlistInfo.classList.add("hidden");
-  els.playlistEntryList.classList.add("hidden");
+  els.playlistListBox.classList.add("hidden");
   els.playlistEntryList.innerHTML = "";
   els.playlistNone.classList.remove("hidden");
   els.playlistNone.textContent = "Probing playlist…";
+  updatePlaylistSelectionUI();
 
   setJobInFlight(jobInFlight);
 }
@@ -540,7 +556,7 @@ function switchToTab(tabName) {
   ) {
     probingPlaylist = true;
     els.playlistInfo.classList.add("hidden");
-    els.playlistEntryList.classList.add("hidden");
+    els.playlistListBox.classList.add("hidden");
     els.playlistNone.classList.remove("hidden");
     els.playlistNone.textContent = "Probing playlist…";
     send("probe_playlist", { url: currentUrl });
@@ -586,6 +602,110 @@ els.helpBtn.addEventListener("click", openSetupHelp);
 /* ------------------------------------------------------------------ */
 /* Playlist helpers                                                    */
 /* ------------------------------------------------------------------ */
+function getSelectedPlaylistIndices() {
+  return normalizePlaylistSelection(
+    Array.from(playlistState.selectedIndices),
+    playlistState.entries.length
+  );
+}
+
+function persistPlaylistSelection() {
+  if (!isValidHttpUrl(currentUrl) || !playlistState.detected || playlistState.entries.length === 0) {
+    return;
+  }
+  const total = playlistState.entries.length;
+  const selected = getSelectedPlaylistIndices();
+  chrome.runtime.sendMessage({
+    cmd: "set_playlist_selection",
+    url: currentUrl,
+    selectedIndices: selected.length === total ? null : selected,
+  }).catch(() => {});
+}
+
+function updatePlaylistSelectionUI() {
+  const total = playlistState.entries.length;
+  const selectedCount = playlistState.selectedIndices.size;
+  const hasEntries = playlistState.detected && total > 0;
+  const locked = playlistState.running;
+
+  const allSelected = hasEntries && selectedCount >= total;
+  const someSelected = hasEntries && selectedCount > 0 && selectedCount < total;
+
+  els.playlistListBox.classList.toggle("hidden", !hasEntries);
+  els.playlistSelectCount.textContent = `${selectedCount} / ${total}`;
+  els.playlistSelectCount.classList.toggle("has-selection", hasEntries && selectedCount > 0);
+  els.playlistSelectAllLabel.classList.toggle("is-locked", !hasEntries || locked);
+  els.playlistSelectAllCheckbox.checked = allSelected;
+  els.playlistSelectAllCheckbox.indeterminate = someSelected;
+  els.playlistSelectAllCheckbox.disabled = !hasEntries || locked;
+  els.playlistSelectAllCheckbox.title = allSelected ? "Unselect all" : "Select all";
+  els.playlistSelectAllCheckbox.setAttribute(
+    "aria-label",
+    allSelected ? "Unselect all videos" : "Select all videos"
+  );
+
+  if (!hasEntries) {
+    els.downloadPlaylistLabel.textContent = "Download Playlist";
+  } else if (selectedCount === 0) {
+    els.downloadPlaylistLabel.textContent = "Select Videos to Download";
+  } else if (selectedCount === total) {
+    els.downloadPlaylistLabel.textContent = `Download Playlist (${total})`;
+  } else {
+    els.downloadPlaylistLabel.textContent = `Download Selected (${selectedCount}/${total})`;
+  }
+
+  els.downloadPlaylistBtn.disabled = jobInFlight || !hasEntries || selectedCount === 0;
+}
+
+function syncRenderedPlaylistCheckboxes() {
+  const locked = playlistState.running;
+  const rows = els.playlistEntryList.querySelectorAll(".playlist-entry");
+  rows.forEach((row) => {
+    const idx = Number(row.dataset.index);
+    if (!Number.isFinite(idx)) return;
+    const isSelected = playlistState.selectedIndices.has(idx);
+    const cb = row.querySelector(".entry-checkbox");
+    if (cb) {
+      cb.checked = isSelected;
+      cb.disabled = locked;
+    }
+    row.classList.toggle("entry-unselected", !isSelected);
+    row.classList.toggle("entry-locked", locked);
+  });
+}
+
+function selectAllPlaylistEntries() {
+  if (playlistState.running || playlistState.entries.length === 0) return;
+  for (let i = 0; i < playlistState.entries.length; i++) {
+    playlistState.selectedIndices.add(i);
+  }
+  playlistState.lastToggledIndex = null;
+  syncRenderedPlaylistCheckboxes();
+  updatePlaylistSelectionUI();
+  persistPlaylistSelection();
+}
+
+function unselectAllPlaylistEntries() {
+  if (playlistState.running || playlistState.entries.length === 0) return;
+  playlistState.selectedIndices.clear();
+  playlistState.lastToggledIndex = null;
+  syncRenderedPlaylistCheckboxes();
+  updatePlaylistSelectionUI();
+  persistPlaylistSelection();
+}
+
+els.playlistSelectAllCheckbox.addEventListener("change", () => {
+  if (playlistState.running || playlistState.entries.length === 0) {
+    updatePlaylistSelectionUI();
+    return;
+  }
+  if (els.playlistSelectAllCheckbox.checked) {
+    selectAllPlaylistEntries();
+  } else {
+    unselectAllPlaylistEntries();
+  }
+});
+
 function renderPlaylistInfo(info) {
   if (!info) return;
   playlistState.info = info;
@@ -601,17 +721,66 @@ function renderPlaylistInfo(info) {
 }
 
 function createPlaylistEntryRow(entry, index) {
-  const div = document.createElement("div");
-  div.className = "playlist-entry";
-  div.dataset.index = String(index);
+  const row = document.createElement("label");
+  row.className = "playlist-entry";
+  row.dataset.index = String(index);
+
+  const isSelected = playlistState.selectedIndices.has(index);
+  const locked = playlistState.running;
+  if (!isSelected) row.classList.add("entry-unselected");
+  if (locked) row.classList.add("entry-locked");
 
   if (playlistState.running) {
-    if (index < playlistState.completedCount) {
-      div.classList.add("entry-done");
+    if (playlistState.completedIndices.has(index)) {
+      row.classList.add("entry-done");
     } else if (index === playlistState.currentIndex) {
-      div.classList.add("entry-current");
+      row.classList.add("entry-current");
     }
   }
+
+  const checkbox = document.createElement("input");
+  checkbox.type = "checkbox";
+  checkbox.className = "entry-checkbox";
+  checkbox.checked = isSelected;
+  checkbox.disabled = locked;
+  checkbox.setAttribute("aria-label", `Select ${entry.title || `Video ${index + 1}`}`);
+
+  row.addEventListener("pointerdown", (e) => {
+    lastPlaylistClickShiftKey = !!e.shiftKey;
+  });
+
+  checkbox.addEventListener("change", () => {
+    const useShiftRange = lastPlaylistClickShiftKey;
+    lastPlaylistClickShiftKey = false;
+
+    if (playlistState.running) {
+      checkbox.checked = playlistState.selectedIndices.has(index);
+      return;
+    }
+
+    const nextChecked = checkbox.checked;
+    if (
+      useShiftRange &&
+      playlistState.lastToggledIndex !== null &&
+      playlistState.lastToggledIndex !== index
+    ) {
+      const start = Math.min(playlistState.lastToggledIndex, index);
+      const end = Math.max(playlistState.lastToggledIndex, index);
+      for (let i = start; i <= end; i++) {
+        if (nextChecked) playlistState.selectedIndices.add(i);
+        else playlistState.selectedIndices.delete(i);
+      }
+      syncRenderedPlaylistCheckboxes();
+    } else {
+      if (nextChecked) playlistState.selectedIndices.add(index);
+      else playlistState.selectedIndices.delete(index);
+      row.classList.toggle("entry-unselected", !nextChecked);
+    }
+
+    playlistState.lastToggledIndex = index;
+    updatePlaylistSelectionUI();
+    persistPlaylistSelection();
+  });
 
   const idxSpan = document.createElement("span");
   idxSpan.className = "entry-index";
@@ -626,10 +795,11 @@ function createPlaylistEntryRow(entry, index) {
   durSpan.className = "entry-duration";
   durSpan.textContent = entry.duration_string || "";
 
-  div.appendChild(idxSpan);
-  div.appendChild(titleSpan);
-  div.appendChild(durSpan);
-  return div;
+  row.appendChild(checkbox);
+  row.appendChild(idxSpan);
+  row.appendChild(titleSpan);
+  row.appendChild(durSpan);
+  return row;
 }
 
 function renderNextPlaylistChunk() {
@@ -669,35 +839,43 @@ function renderNextPlaylistChunk() {
   els.playlistEntryList.appendChild(frag);
 }
 
-function renderPlaylistEntries(entries) {
+function renderPlaylistEntries(entries, savedSelection = null) {
   playlistState.entries = Array.isArray(entries) ? entries : [];
+  playlistState.selectedIndices = new Set(
+    normalizePlaylistSelection(savedSelection, playlistState.entries.length)
+  );
+  playlistState.lastToggledIndex = null;
   playlistState.renderedCount = 0;
   playlistState.detected = true;
   els.playlistEntryList.innerHTML = "";
-  els.playlistEntryList.classList.remove("hidden");
-  els.playlistNone.classList.add("hidden");
 
   if (playlistState.entries.length === 0) {
     els.playlistDot.classList.add("hidden");
+    els.playlistListBox.classList.add("hidden");
     els.playlistNone.classList.remove("hidden");
     els.playlistNone.textContent = "No videos found in this playlist.";
-    els.downloadPlaylistBtn.disabled = true;
+    updatePlaylistSelectionUI();
     return;
   }
 
+  els.playlistListBox.classList.remove("hidden");
+  els.playlistNone.classList.add("hidden");
   els.playlistDot.classList.remove("hidden");
   renderNextPlaylistChunk();
-  els.downloadPlaylistBtn.disabled = playlistState.running;
+  updatePlaylistSelectionUI();
 }
 
-function updatePlaylistEntryStates(currentIndex, completedCount) {
+function updatePlaylistEntryStates(currentIndex, completedIndices) {
   const items = els.playlistEntryList.querySelectorAll(".playlist-entry");
   if (!items || items.length === 0) return;
+  const completedSet = completedIndices instanceof Set
+    ? completedIndices
+    : new Set(Array.isArray(completedIndices) ? completedIndices : []);
   items.forEach((item) => {
     const idx = Number(item.dataset.index);
     if (!Number.isFinite(idx)) return;
     item.classList.remove("entry-done", "entry-current");
-    if (idx < completedCount) {
+    if (completedSet.has(idx)) {
       item.classList.add("entry-done");
     } else if (idx === currentIndex) {
       item.classList.add("entry-current");
@@ -711,11 +889,21 @@ function showPlaylistProgress(data) {
   playlistState.running = (status !== "finished" && status !== "stopped");
   playlistState.currentIndex = currentIndex;
   playlistState.completedCount = completedCount;
+  if (Array.isArray(data.completedIndices)) {
+    playlistState.completedIndices = new Set(data.completedIndices);
+  }
+  if (Array.isArray(data.selectedIndices) && playlistState.entries.length > 0) {
+    playlistState.selectedIndices = new Set(
+      normalizePlaylistSelection(data.selectedIndices, playlistState.entries.length)
+    );
+  }
 
   els.playlistProgressLabel.classList.remove("hidden");
   els.playlistProgressText.textContent = `Playlist queue: ${completedCount} / ${totalCount} complete`;
 
-  updatePlaylistEntryStates(currentIndex, completedCount);
+  syncRenderedPlaylistCheckboxes();
+  updatePlaylistEntryStates(currentIndex, playlistState.completedIndices);
+  updatePlaylistSelectionUI();
 
   els.downloadPlaylistBtn.classList.add("hidden");
   els.stopPlaylistBtn.classList.remove("hidden");
@@ -723,11 +911,16 @@ function showPlaylistProgress(data) {
 }
 
 function hidePlaylistProgress() {
+  playlistState.running = false;
+  playlistState.currentIndex = -1;
+  playlistState.completedIndices.clear();
   els.playlistProgressLabel.classList.add("hidden");
   els.downloadPlaylistBtn.classList.remove("hidden");
   els.stopPlaylistBtn.classList.add("hidden");
   const items = els.playlistEntryList.querySelectorAll(".playlist-entry");
   items.forEach((item) => item.classList.remove("entry-done", "entry-current"));
+  syncRenderedPlaylistCheckboxes();
+  updatePlaylistSelectionUI();
 }
 
 /* ------------------------------------------------------------------ */
@@ -842,7 +1035,10 @@ function setJobInFlight(inFlight) {
   els.downloadSubBtn.disabled = inFlight || !lastInfo || (lastInfo.subtitles || []).length === 0;
   els.stopBtn.disabled = !inFlight;
 
-  const canPlaylistDownload = playlistState.detected && playlistState.entries.length > 0;
+  const canPlaylistDownload =
+    playlistState.detected &&
+    playlistState.entries.length > 0 &&
+    playlistState.selectedIndices.size > 0;
   els.downloadPlaylistBtn.disabled = inFlight || !canPlaylistDownload;
   if (!inFlight) currentJobId = null;
   updateRefreshButton();
@@ -1189,12 +1385,16 @@ chrome.runtime.onMessage.addListener((msg) => {
       playlistProbed = true;
       if (msg.data.is_playlist === false) {
         playlistState.detected = false;
+        playlistState.entries = [];
+        playlistState.selectedIndices.clear();
+        playlistState.completedIndices.clear();
+        playlistState.lastToggledIndex = null;
         els.playlistDot.classList.add("hidden");
         els.playlistInfo.classList.add("hidden");
-        els.playlistEntryList.classList.add("hidden");
+        els.playlistListBox.classList.add("hidden");
         els.playlistNone.classList.remove("hidden");
         els.playlistNone.textContent = "This URL is not a playlist.";
-        els.downloadPlaylistBtn.disabled = true;
+        updatePlaylistSelectionUI();
       } else {
         renderPlaylistInfo(msg.data);
         renderPlaylistEntries(msg.data.entries || []);
@@ -1282,8 +1482,9 @@ els.stopPlaylistBtn.addEventListener("click", () => {
   chrome.runtime.sendMessage({ cmd: "stop_playlist" });
 });
 
-els.downloadPlaylistBtn.addEventListener("click", () => {
-  if (!playlistState.detected || playlistState.running || !playlistState.entries.length) return;
+els.downloadPlaylistBtn.addEventListener("click", async () => {
+  const selectedIndices = getSelectedPlaylistIndices();
+  if (!playlistState.detected || playlistState.running || selectedIndices.length === 0) return;
 
   const downloadType = uiState.playlistType;
   const cooldownSeconds = Math.max(0, parseInt(els.cooldownInput.value, 10) || 5);
@@ -1317,20 +1518,34 @@ els.downloadPlaylistBtn.addEventListener("click", () => {
   }
 
   playlistState.running = true;
+  playlistState.completedIndices.clear();
+  playlistState.currentIndex = -1;
+  playlistState.completedCount = 0;
+  syncRenderedPlaylistCheckboxes();
+  updatePlaylistSelectionUI();
+
   els.downloadPlaylistBtn.classList.add("hidden");
   els.stopPlaylistBtn.classList.remove("hidden");
   els.stopPlaylistBtn.disabled = false;
 
   setJobInFlight(true);
-  appendLog(`Starting playlist download: ${playlistState.entries.length} videos, ${cooldownSeconds}s cooldown`);
+  appendLog(
+    `Starting playlist download: ${selectedIndices.length}/${playlistState.entries.length} videos, ${cooldownSeconds}s cooldown`
+  );
 
-  chrome.runtime.sendMessage({
+  const res = await chrome.runtime.sendMessage({
     cmd: "start_playlist",
     url: currentUrl,
     downloadType,
     downloadOpts,
     cooldownSeconds,
+    selectedIndices,
   });
+  if (res && res.ok === false) {
+    hidePlaylistProgress();
+    setJobInFlight(false);
+    appendLog(`ERROR: ${res.error || "Could not start playlist download."}`);
+  }
 });
 
 els.refreshBtn.addEventListener("click", async () => {
@@ -1381,12 +1596,25 @@ async function boot() {
     );
     if (runningOnThisPage) {
       playlistProbed = true;
+      const activeSelection =
+        Array.isArray(state.playlist.selectedIndices) && state.playlist.selectedIndices.length > 0
+          ? state.playlist.selectedIndices
+          : null;
+      const queueIndices = normalizePlaylistSelection(activeSelection, state.playlist.entries.length);
+      playlistState.running = true;
+      playlistState.currentIndex = state.playlist.currentIndex;
+      playlistState.completedCount = state.playlist.completedCount;
+      playlistState.completedIndices = new Set(
+        Array.isArray(state.playlist.completedIndices) ? state.playlist.completedIndices : []
+      );
       renderPlaylistInfo(state.playlist.info);
-      renderPlaylistEntries(state.playlist.entries);
+      renderPlaylistEntries(state.playlist.entries, queueIndices);
       showPlaylistProgress({
         currentIndex: state.playlist.currentIndex,
         completedCount: state.playlist.completedCount,
-        totalCount: state.playlist.entries.length,
+        completedIndices: Array.from(playlistState.completedIndices),
+        selectedIndices: queueIndices,
+        totalCount: queueIndices.length,
         status: "running",
       });
       setJobInFlight(true);
@@ -1395,14 +1623,17 @@ async function boot() {
       playlistProbed = true;
       if (cachedPage.playlist.is_playlist) {
         renderPlaylistInfo(cachedPage.playlist.info);
-        renderPlaylistEntries(cachedPage.playlist.entries || []);
+        renderPlaylistEntries(cachedPage.playlist.entries || [], cachedPage.playlistSelection);
         switchToTab("playlist");
       } else {
         playlistState.detected = false;
+        playlistState.entries = [];
+        playlistState.selectedIndices.clear();
         els.playlistDot.classList.add("hidden");
+        els.playlistListBox.classList.add("hidden");
         els.playlistNone.classList.remove("hidden");
         els.playlistNone.textContent = "This URL is not a playlist.";
-        els.downloadPlaylistBtn.disabled = true;
+        updatePlaylistSelectionUI();
       }
     }
 

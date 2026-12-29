@@ -807,6 +807,36 @@
       : clean;
   }
 
+  /**
+   * Sanitizes a playlist selection array into a sorted, deduplicated list of
+   * valid 0-based entry indices in [0, entryCount - 1].
+   * When selectedIndices is null or undefined, returns all indices [0..entryCount-1].
+   * When selectedIndices is an array (including empty []), filters/deduplicates/sorts it.
+   *
+   * @param {number[]|null|undefined} selectedIndices
+   * @param {number} entryCount
+   * @returns {number[]}
+   */
+  function normalizePlaylistSelection(selectedIndices, entryCount) {
+    const total = Number.isInteger(entryCount) && entryCount > 0 ? entryCount : 0;
+    if (total === 0) return [];
+    if (selectedIndices === null || selectedIndices === undefined) {
+      const all = new Array(total);
+      for (let i = 0; i < total; i++) all[i] = i;
+      return all;
+    }
+    if (!Array.isArray(selectedIndices)) return [];
+    const seen = new Set();
+    for (let i = 0; i < selectedIndices.length; i++) {
+      const raw = selectedIndices[i];
+      if (typeof raw !== "number" || !Number.isInteger(raw)) continue;
+      if (raw >= 0 && raw < total) {
+        seen.add(raw);
+      }
+    }
+    return Array.from(seen).sort((a, b) => a - b);
+  }
+
   const api = {
     DEFAULT_SETTINGS,
     normalizeSettings,
@@ -819,6 +849,7 @@
     normalizeCacheUrl,
     isLikelyPlaylistUrl,
     redactUrlForLog,
+    normalizePlaylistSelection,
   };
 
   root.RetroTubeSettings = api;
