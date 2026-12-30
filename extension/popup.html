@@ -134,8 +134,13 @@
 
       <div class="control-block">
         <div class="field-head">
-          <span class="field-label">Bitrate</span>
-          <span id="audioWavHint" class="field-meta hidden">Lossless &mdash; bitrate N/A</span>
+          <div class="label-with-tip">
+            <span class="field-label">Bitrate</span>
+            <button type="button" class="rt-info-btn" aria-label="About audio bitrate" data-tooltip-title="Audio bitrate" data-tooltip="Best uses variable bitrate (MP3 V0 ~220–260 kbps). Opus caps at 256 kbps. WAV is lossless (bitrate N/A).">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
+            </button>
+          </div>
+          <span id="audioWavHint" class="field-meta hidden">Lossless</span>
         </div>
         <div id="audioQualityChips" class="chip-group" role="group" aria-label="Audio bitrate">
           <button type="button" class="chip-btn active" data-value="best" aria-pressed="true">Best</button>
@@ -218,7 +223,12 @@
           </div>
         </div>
         <div class="control-block playlist-cooldown-col">
-          <label class="field-label" for="cooldownInput">Cooldown (s)</label>
+          <div class="label-with-tip">
+            <label class="field-label" for="cooldownInput">Cooldown (s)</label>
+            <button type="button" class="rt-info-btn" aria-label="About playlist cooldown" data-tooltip-title="Playlist cooldown" data-tooltip="Wait time in seconds (0–300) between playlist items to help avoid site rate limits.">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
+            </button>
+          </div>
           <div class="stepper">
             <button type="button" id="cooldownDec" class="stepper-btn" aria-label="Decrease cooldown">&minus;</button>
             <input id="cooldownInput" type="number" class="stepper-input" value="5" min="0" max="300" step="1" />
@@ -347,6 +357,7 @@
   </div>
 
   <script src="settings.js"></script>
+  <script src="tooltip.js"></script>
   <script src="popup.js"></script>
 </body>
 </html>

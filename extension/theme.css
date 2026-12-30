@@ -589,3 +589,96 @@ body.light-theme .seg-btn:hover:not(:disabled):not(.active) {
     transition-duration: 0.001ms !important;
   }
 }
+
+/* ------------------------------------------------------------------ */
+/* Neo-Retro Info Tooltip Trigger & Floating Popover                   */
+/* ------------------------------------------------------------------ */
+.label-with-tip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.rt-info-btn {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  border: 1px solid var(--border);
+  background: var(--bg-well);
+  color: var(--ink-muted);
+  cursor: pointer;
+  transition: color 140ms var(--ease-snappy),
+              border-color 140ms var(--ease-snappy),
+              background-color 140ms var(--ease-snappy),
+              box-shadow 140ms var(--ease-snappy),
+              transform 110ms var(--ease-snappy);
+}
+.rt-info-btn svg {
+  width: 12px;
+  height: 12px;
+  display: block;
+}
+.rt-info-btn:hover,
+.rt-info-btn:focus-visible,
+.rt-info-btn.is-open {
+  color: var(--accent-cyan);
+  border-color: var(--accent-cyan);
+  background: var(--accent-cyan-soft);
+  box-shadow: 0 0 8px var(--accent-cyan-glow);
+}
+.rt-info-btn.tip-accent {
+  color: var(--accent-cyan);
+  border-color: var(--accent-cyan);
+  background: var(--accent-cyan-soft);
+}
+.rt-info-btn.tip-amber {
+  color: var(--accent-amber);
+  border-color: var(--accent-amber);
+  background: var(--accent-amber-soft);
+}
+.rt-info-btn:active {
+  transform: scale(0.93);
+}
+
+.rt-tooltip-pop {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 9999;
+  max-width: min(290px, calc(100vw - 20px));
+  padding: 9px 12px;
+  border-radius: var(--radius-card);
+  border: 1px solid var(--accent-cyan);
+  background: var(--bg-chassis);
+  color: var(--ink);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.5), 0 0 14px var(--accent-cyan-glow);
+  pointer-events: none;
+  opacity: 0;
+  transform: translateY(4px) scale(0.97);
+  transition: opacity 140ms var(--ease-snappy), transform 140ms var(--ease-snappy);
+}
+body.light-theme .rt-tooltip-pop {
+  box-shadow: 0 8px 22px rgba(23, 26, 41, 0.16), 0 0 10px var(--accent-cyan-glow);
+}
+.rt-tooltip-pop.visible {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translateY(0) scale(1);
+}
+.rt-tooltip-title {
+  margin-bottom: 3px;
+  font-size: var(--text-sm);
+  font-weight: 700;
+  color: var(--accent-cyan);
+}
+.rt-tooltip-body {
+  font-size: var(--text-sm);
+  line-height: 1.5;
+  color: var(--ink);
+}

@@ -96,15 +96,21 @@
       <!-- 1. ON-PAGE MEDIA DETECTOR -->
       <section id="sec-detector" class="settings-section" aria-labelledby="heading-detector">
         <div class="section-head">
-          <h2 id="heading-detector">On-page media detector</h2>
-          <p class="section-desc">Control how RetroTube surfaces floating download controls over playing video and audio across websites.</p>
+          <div class="section-head-title">
+            <h2 id="heading-detector">On-page media detector</h2>
+            <button type="button" class="rt-info-btn" aria-label="About on-page media detector" data-tooltip-title="On-page media detector" data-tooltip="Control how RetroTube surfaces floating download controls over playing video and audio across websites.">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
+            </button>
+          </div>
         </div>
 
         <div class="setting-list">
           <div class="setting-row">
             <div class="setting-copy">
               <label class="setting-title" for="overlayEnabled">Enable on-page detection and floating button</label>
-              <p class="setting-hint">Displays a compact RetroTube CRT icon over playing video and audio, including embedded players and HLS/DASH streams.</p>
+              <button type="button" class="rt-info-btn" aria-label="Details" data-tooltip-title="Floating button" data-tooltip="Displays a compact RetroTube CRT icon over playing video and audio, including embedded players and HLS/DASH streams.">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
+              </button>
             </div>
             <button type="button" id="overlayEnabled" class="power-switch" role="switch" aria-checked="true">
               <span class="power-switch-track"><span class="power-switch-thumb"></span></span>
@@ -115,7 +121,9 @@
             <div class="setting-row">
               <div class="setting-copy">
                 <label class="setting-title" for="headlessAudioDock">Show corner dock for hidden or background audio</label>
-                <p class="setting-hint">Catches hidden <code>&lt;audio&gt;</code> elements and detached JavaScript <code>new Audio()</code> players in a compact bottom-right pill.</p>
+                <button type="button" class="rt-info-btn" aria-label="Details" data-tooltip-title="Background audio dock" data-tooltip="Catches hidden &lt;audio&gt; elements and detached JavaScript new Audio() players in a compact bottom-right pill.">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
+                </button>
               </div>
               <button type="button" id="headlessAudioDock" class="power-switch" role="switch" aria-checked="true">
                 <span class="power-switch-track"><span class="power-switch-thumb"></span></span>
@@ -146,8 +154,12 @@
       <!-- 2. EXCLUDED SITES -->
       <section id="sec-blocklist" class="settings-section" aria-labelledby="heading-blocklist">
         <div class="section-head">
-          <h2 id="heading-blocklist">Excluded sites</h2>
-          <p class="section-desc">Keep the on-page detector completely dormant on listed domains and their subdomains. Changes apply immediately to open tabs.</p>
+          <div class="section-head-title">
+            <h2 id="heading-blocklist">Excluded sites</h2>
+            <button type="button" class="rt-info-btn" aria-label="About excluded sites" data-tooltip-title="Excluded sites" data-tooltip="Keep the on-page detector completely dormant on listed domains and their subdomains. Changes apply immediately to open tabs.">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
+            </button>
+          </div>
         </div>
 
         <div class="domain-add-row">
@@ -171,15 +183,24 @@
       <!-- 3. PRIVACY & COOKIES -->
       <section id="sec-privacy" class="settings-section" aria-labelledby="heading-privacy">
         <div class="section-head">
-          <h2 id="heading-privacy">Authentication &amp; privacy</h2>
-          <p class="section-desc">Forward session cookies only when downloading streams that require a browser login, and control local network stream access.</p>
+          <div class="section-head-title">
+            <h2 id="heading-privacy">Authentication &amp; privacy</h2>
+            <button type="button" class="rt-info-btn" aria-label="About authentication and privacy" data-tooltip-title="Authentication &amp; privacy" data-tooltip="Forward session cookies only when downloading streams that require a browser login, and control local network stream access.">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
+            </button>
+          </div>
+          <button type="button" class="rt-info-btn tip-amber" aria-label="Local-only cookie security details" data-tooltip-title="Local-only cookie handling" data-tooltip="Off by default. When enabled, cookies for the active media domain are written to a restricted (0600) temporary file strictly for the running job, are never logged, and are zero-wiped &amp; deleted immediately when the job finishes, fails, or is cancelled.">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+          </button>
         </div>
 
         <div class="setting-list">
           <div class="setting-row">
             <div class="setting-copy">
               <label class="setting-title" for="sendCookies">Send browser cookies for protected streams</label>
-              <p class="setting-hint">Enable if a site requires sign-in or returns HTTP 401/403 when fetching media. Requests optional browser cookie access only when turned on.</p>
+              <button type="button" class="rt-info-btn" aria-label="Details" data-tooltip-title="Cookie forwarding" data-tooltip="Enable if a site requires sign-in or returns HTTP 401/403 when fetching media. Requests optional browser cookie access only when turned on.">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
+              </button>
             </div>
             <button type="button" id="sendCookies" class="power-switch" role="switch" aria-checked="false">
               <span class="power-switch-track"><span class="power-switch-thumb"></span></span>
@@ -199,9 +220,11 @@
           <p id="cookiePermFeedback" class="field-error hidden" role="alert"></p>
 
           <div id="cookieDomainsBlock" class="privacy-subsection">
-            <div class="subsection-head">
+            <div class="subsection-head label-with-tip">
               <label class="setting-title" for="cookieDomainInput">Cookie allowed domains (optional)</label>
-              <p class="setting-hint">Restrict cookie forwarding strictly to trusted sites and their subdomains.</p>
+              <button type="button" class="rt-info-btn" aria-label="Details" data-tooltip-title="Cookie allowlist" data-tooltip="Restrict cookie forwarding strictly to trusted sites and their subdomains. Leave empty to send cookies for any active site when cookie forwarding is enabled.">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
+              </button>
             </div>
 
             <div class="domain-add-row">
@@ -219,22 +242,15 @@
             <p id="cookieDomainFeedback" class="field-error hidden" role="alert"></p>
 
             <div id="cookieDomainList" class="domain-list" aria-live="polite"></div>
-            <p id="cookieDomainEmpty" class="empty-hint">Empty = send cookies for any active site when enabled. Add domains to restrict cookie forwarding strictly to trusted sites.</p>
-          </div>
-
-          <div class="privacy-callout">
-            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
-              <path d="M12 8v4" />
-              <line x1="12" y1="16" x2="12.01" y2="16" />
-            </svg>
-            <p><strong>Local-only handling:</strong> Off by default. When enabled, cookies for the active media domain are written to a restricted (<code>0600</code>) temporary file strictly for the running job, are never logged, and are deleted immediately when the job finishes, fails, or is cancelled.</p>
+            <p id="cookieDomainEmpty" class="empty-hint">No restricted domains — active for all sites when enabled.</p>
           </div>
 
           <div class="setting-row">
             <div class="setting-copy">
               <label class="setting-title" for="allowLanUrls">Allow local network (LAN) streams</label>
-              <p class="setting-hint">Off by default to protect local services (SSRF). Enable only if downloading from local servers like Plex, Jellyfin, or NAS.</p>
+              <button type="button" class="rt-info-btn" aria-label="Details" data-tooltip-title="Local network (LAN) streams" data-tooltip="Off by default to protect local services (SSRF). Enable only if downloading from local servers like Plex, Jellyfin, or NAS.">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
+              </button>
             </div>
             <button type="button" id="allowLanUrls" class="power-switch" role="switch" aria-checked="false">
               <span class="power-switch-track"><span class="power-switch-thumb"></span></span>
@@ -246,8 +262,12 @@
       <!-- 4. DOWNLOAD DEFAULTS & BRIDGE -->
       <section id="sec-defaults" class="settings-section" aria-labelledby="heading-defaults">
         <div class="section-head">
-          <h2 id="heading-defaults">Download defaults &amp; bridge</h2>
-          <p class="section-desc">Choose preferred formats, quality targets, concurrency, and local output folder for the Python native bridge.</p>
+          <div class="section-head-title">
+            <h2 id="heading-defaults">Download defaults &amp; bridge</h2>
+            <button type="button" class="rt-info-btn" aria-label="About download defaults" data-tooltip-title="Download defaults &amp; bridge" data-tooltip="Choose preferred formats, quality targets, concurrency, and local output folder for the Python native bridge.">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
+            </button>
+          </div>
         </div>
 
         <div class="field-grid">
@@ -306,7 +326,12 @@
           </div>
 
           <div class="field-group">
-            <label class="field-label" for="concurrentFragments">Concurrent fragments (1&ndash;32)</label>
+            <div class="label-with-tip">
+              <label class="field-label" for="concurrentFragments">Concurrent fragments</label>
+              <button type="button" class="rt-info-btn" aria-label="About concurrent fragments" data-tooltip-title="Concurrent fragments (1–32)" data-tooltip="Number of parallel segments fetched simultaneously for HLS (.m3u8) and DASH (.mpd) streams. Default is 8.">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
+              </button>
+            </div>
             <div class="stepper">
               <button type="button" id="fragDec" class="stepper-btn" aria-label="Decrease concurrent fragments">&minus;</button>
               <input id="concurrentFragments" type="number" class="stepper-input" min="1" max="32" step="1" value="8" />
@@ -316,7 +341,12 @@
         </div>
 
         <div class="field-group field-full">
-          <label class="field-label" for="downloadDir">Custom download folder</label>
+          <div class="label-with-tip">
+            <label class="field-label" for="downloadDir">Custom download folder</label>
+            <button type="button" class="rt-info-btn" aria-label="About custom download folder" data-tooltip-title="Custom download folder" data-tooltip="Optional local folder path passed to the Python bridge. Leave blank to use ~/Downloads/RetroTubeDownloader or RETROTUBE_DOWNLOAD_DIR.">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
+            </button>
+          </div>
           <input
             id="downloadDir"
             type="text"
@@ -325,15 +355,18 @@
             autocomplete="off"
             spellcheck="false"
           />
-          <p class="setting-hint">Optional local folder path passed to the Python bridge. Leave blank to use the default or <code>RETROTUBE_DOWNLOAD_DIR</code>.</p>
         </div>
       </section>
 
       <!-- 5. APPEARANCE -->
       <section id="sec-appearance" class="settings-section" aria-labelledby="heading-appearance">
         <div class="section-head">
-          <h2 id="heading-appearance">Appearance</h2>
-          <p class="section-desc">Synced live across the toolbar popup, this settings console, setup help, and on-page floating controls.</p>
+          <div class="section-head-title">
+            <h2 id="heading-appearance">Appearance</h2>
+            <button type="button" class="rt-info-btn" aria-label="About appearance" data-tooltip-title="Appearance" data-tooltip="Synced live across the toolbar popup, this settings console, setup help, and on-page floating controls.">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
+            </button>
+          </div>
         </div>
 
         <div id="themeCards" class="theme-cards" role="radiogroup" aria-label="Console theme">
@@ -350,7 +383,6 @@
             </div>
             <div class="theme-card-meta">
               <strong>System Auto</strong>
-              <span>Matches OS preference</span>
             </div>
           </button>
 
@@ -362,7 +394,6 @@
             </div>
             <div class="theme-card-meta">
               <strong>Neo-Retro Arcade</strong>
-              <span>Obsidian indigo &amp; neon cyan</span>
             </div>
           </button>
 
@@ -374,7 +405,6 @@
             </div>
             <div class="theme-card-meta">
               <strong>Retro Console Light</strong>
-              <span>Pearl ivory &amp; arcade coral</span>
             </div>
           </button>
         </div>
@@ -385,6 +415,7 @@
   <div id="saveStatus" class="save-toast" role="status" aria-live="polite">Saved</div>
 
   <script src="settings.js"></script>
+  <script src="tooltip.js"></script>
   <script src="options.js"></script>
 </body>
 </html>
